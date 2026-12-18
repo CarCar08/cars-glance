@@ -411,8 +411,10 @@ static class SelfTest
         Check("first view can be the big clock instead", Views.Build(s, before, null, null)[0].Kind == ViewKind.Clock);
         s.FirstView = "home";
         s.ViewOrder = new List<string> { "nowplaying", "agenda", "nextup", "countdowns", "clock" };
+        s.Agenda.TomorrowFromHour = 0; // "before" is 2:20 PM Central, which is evening in UTC (CI): no Tomorrow list in this check
         List<ViewKind> kinds = Views.Build(s, before, null, song, agendaData).Select(x => x.Kind).ToList();
         Check("views follow the order chosen in Settings", kinds.SequenceEqual(new[] { ViewKind.Home, ViewKind.NowPlaying, ViewKind.Agenda, ViewKind.NextUp, ViewKind.Countdown }));
+        s.Agenda.TomorrowFromHour = 18;
         s.ViewOrder = new List<string>(Settings.DefaultOrder);
         s.ShowClockView = true;
         Check("with Home first, the big clock can stay as its own view", Views.Build(s, before, null, null).Any(x => x.Kind == ViewKind.Clock));
