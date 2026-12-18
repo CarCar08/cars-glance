@@ -16,7 +16,7 @@ Glance lives **on the desktop layer**: above your wallpaper, under every window,
 | | |
 |---|---|
 | ![Now Playing](docs/images/now-playing.png) | **Now Playing.** Cover, title, artist and progress for any player that reports to Windows (Spotify, Apple Music, Cider, your browser…), with previous / play-pause / next. It takes the screen while music plays. |
-| ![Agenda](docs/images/agenda.png) | **Agenda.** Today's events and your [Todoist](https://todoist.com) tasks due today or overdue, in the order that matters at a glance. An appointment kept in both shows once. |
+| ![Agenda](docs/images/agenda.png) | **Agenda.** Today's events (iCloud, Google, Outlook or any calendar link) and your [Todoist](https://todoist.com) tasks due today or overdue, in the order that matters at a glance. Late tasks fold into one line; in the evening a Tomorrow list follows. An appointment kept in two places shows once. |
 | ![Next up](docs/images/next-up.png) | **Next up.** 15 minutes before a timed event the panel counts down to it, then shows "NOW · STARTED" for a few minutes. |
 | ![Countdown](docs/images/countdown.png) | **Countdowns.** Pin the launch, trip or deadline you're waiting for. In its final hour it takes over, whatever else is on. |
 
@@ -44,7 +44,8 @@ Everything is in the Settings window: Start menu › **C.A.R.S. Glance Settings*
 
 - **Weather**: search for your city (only its rounded position is ever sent).
 - **Todoist**: Calendar & tasks › Connect, then paste your API token (Todoist › Settings › Integrations › Developer).
-- **Calendar**: if you use [Spark](https://sparkmailapp.com), turn on Apple Calendar through Spark. (iCloud, Google and Outlook calendars directly come in 1.1.)
+- **Calendar**: Calendar & tasks › iCloud › Connect (your Apple ID and an [app-specific password](https://support.apple.com/102654)), or paste any calendar's iCal link (Google, Outlook, a school or team schedule). [Spark](https://sparkmailapp.com) users can read Apple Calendar through Spark instead.
+- **Reminders**: Windows notifications before events and for timed tasks, sent while windows cover Glance, never over a full-screen game. A short morning briefing shows your day the first time you sit down.
 - **Music**: any player, or only the ones you list.
 - **Countdowns**: add, edit, pin and remove them.
 - **Appearance & accessibility**: accent colour, glass, size, position, displays, reduce motion, high contrast.
@@ -53,7 +54,6 @@ Everything is in the Settings window: Start menu › **C.A.R.S. Glance Settings*
 
 | Version | What's coming |
 |---|---|
-| 1.1 | iCloud / Google / Outlook calendars directly, reminders as Windows notifications, a morning briefing |
 | 1.2 | Weather+: hourly and 5-day forecasts, severe-weather alerts, air quality, UV, sunrise and sunset |
 | 1.3 | Timers, alarms and a focus timer |
 | 1.4 | A markets watchlist and a view-only Coinbase portfolio |
@@ -62,7 +62,7 @@ Everything is in the Settings window: Start menu › **C.A.R.S. Glance Settings*
 
 ## Privacy
 
-Glance has no account, no telemetry and no ads. It talks only to the services you turn on: Open-Meteo (your city's coordinates), Todoist (with your own token, stored in Windows Credential Manager) and GitHub (to check for updates). Details: [docs/privacy.md](docs/privacy.md).
+Glance has no account, no telemetry and no ads. It talks only to the services you turn on: Open-Meteo (your city's coordinates), Todoist and iCloud (with your own token or app password, stored in Windows Credential Manager), the calendar links you add, and GitHub (to check for updates). Details: [docs/privacy.md](docs/privacy.md).
 
 ## Building it yourself
 

@@ -184,7 +184,7 @@ sealed class TodoistService
         for (int page = 0; page < 20; page++)
         {
             string url = useFilterEndpoint
-                ? Api + "tasks/filter?query=" + Uri.EscapeDataString("today | overdue") + "&limit=200"
+                ? Api + "tasks/filter?query=" + Uri.EscapeDataString("today | overdue | tomorrow") + "&limit=200"
                 : Api + "tasks?limit=200";
             if (cursor != null) url += "&cursor=" + Uri.EscapeDataString(cursor);
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
@@ -200,8 +200,31 @@ sealed class TodoistService
             all.AddRange(Agenda.ParseTodoist(await res.Content.ReadAsStringAsync(), projectNames, out cursor));
             if (string.IsNullOrEmpty(cursor)) break;
         }
-        DateTime today = DateTime.Now.Date;
-        return useFilterEndpoint ? all : all.Where(t => t.Start.Date <= today).ToList();
+        DateTime tomorrow = DateTime.Now.Date.AddDays(1);
+        return useFilterEndpoint ? all : all.Where(t => t.Start.Date <= tomorrow).ToList();
+    }
+
+    // Moves a task to another day ("tomorrow", "today"), keeping its time. Not for repeating tasks: a new date
+    // in words would replace their repeat rule. Returns an error line or null.
+    public async Task<string> MoveTo(AgendaItem task, string day)
+    {
+        if (task == null || string.IsNullOrEmpty(task.Id)) return "That task has no id";
+        if (task.Recurring) return "Repeating tasks move on when you complete them";
+        string token = Credentials.Read();
+        if (token == null) return "Todoist isn't connected";
+        string due = task.HasTime ? day + " at " + task.Start.ToString("h:mmtt", CultureInfo.GetCultureInfo("en-US")).ToLowerInvariant() : day;
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, Api + "tasks/" + Uri.EscapeDataString(task.Id))
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { due_string = due, due_lang = "en" }), Encoding.UTF8, "application/json"),
+            };
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            using HttpResponseMessage res = await Http.SendAsync(req);
+            if (res.IsSuccessStatusCode) { Soon(); return null; }
+            return "Todoist answered " + (int)res.StatusCode;
+        }
+        catch (Exception ex) { Log.Write("todoist move: " + ex.Message); return "Todoist unavailable"; }
     }
 
     /// <summary>Asks for a fresh list on the next tick (after a change made here).</summary>
@@ -309,7 +332,20 @@ static class Credentials
         finally { CredFree(p); }
     }
 
-    public static bool Write(string secret, string target = Target)
+    // The saved user name with the secret (iCloud keeps your Apple ID there), or (null, null).
+    public static (string User, string Secret) ReadWithUser(string target)
+    {
+        if (!CredRead(target, CRED_TYPE_GENERIC, 0, out IntPtr p)) return (null, null);
+        try
+        {
+            var c = Marshal.PtrToStructure<CREDENTIAL>(p);
+            if (c.CredentialBlob == IntPtr.Zero || c.CredentialBlobSize <= 0) return (null, null);
+            return (c.UserName, Marshal.PtrToStringUni(c.CredentialBlob, c.CredentialBlobSize / 2));
+        }
+        finally { CredFree(p); }
+    }
+
+    public static bool Write(string secret, string target = Target, string user = "todoist", string comment = "C.A.R.S. Glance: Todoist API token")
     {
         byte[] blob = Encoding.Unicode.GetBytes(secret);
         IntPtr mem = Marshal.AllocHGlobal(blob.Length);
@@ -320,11 +356,11 @@ static class Credentials
             {
                 Type = CRED_TYPE_GENERIC,
                 TargetName = target,
-                Comment = "C.A.R.S. Glance: Todoist API token",
+                Comment = comment,
                 CredentialBlobSize = blob.Length,
                 CredentialBlob = mem,
                 Persist = CRED_PERSIST_LOCAL_MACHINE,
-                UserName = "todoist",
+                UserName = user,
             };
             return CredWrite(ref c, 0);
         }

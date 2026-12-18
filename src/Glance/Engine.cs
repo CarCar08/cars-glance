@@ -24,7 +24,11 @@ sealed class WidgetContext : ApplicationContext
     readonly WeatherService weather = new();
     readonly MediaService media = new();
     readonly CalendarService calendar = new();
+    readonly FeedService feeds = new();          // iCloud and calendar links (1.1)
     readonly TodoistService todoist = new();
+    readonly GlanceState state = GlanceState.Load();
+    DateTime briefingUntilUtc, nextReminderUtc, lastMorningCheckUtc = DateTime.UtcNow;
+    bool morningPending = Environment.GetCommandLineArgs().Contains("--autostart"), briefingNotice, panelVisible, inGame;
     readonly EventWaitHandle refresh; // set by the Connect Todoist window
     readonly UpdateService updates = new();
     readonly FileSystemWatcher watcher;
@@ -114,6 +118,8 @@ sealed class WidgetContext : ApplicationContext
                 bool calm = Calm();
                 foreach (Overlay o in overlays)
                     o.Housekeep(host, ownPid, gameMode, haveFg && Contains(fg, o.Monitor), calm);
+                inGame = gameMode;
+                panelVisible = DateTime.UtcNow >= hiddenUntilUtc && overlays.Any(o => o.Visible);
                 while (onUi.TryDequeue(out Action a))
                 {
                     try { a(); } catch (Exception ex) { Log.Write("ui: " + ex.Message); }
@@ -137,7 +143,10 @@ sealed class WidgetContext : ApplicationContext
                 weather.Tick(settings.Weather);
                 media.Tick(settings.NowPlaying, gameMode);
                 calendar.Tick(settings.Agenda, force);
+                feeds.Tick(settings.Agenda, force);
                 todoist.Tick(settings.Agenda, force);
+                CheckMorning(DateTime.Now);
+                CheckReminders(DateTime.Now);
                 bool checkRequested = checkNow.WaitOne(0);
                 if (settings.CheckForUpdates || checkRequested) updates.Tick(gameMode, checkRequested);
             }
@@ -150,18 +159,16 @@ sealed class WidgetContext : ApplicationContext
             }
 
             DateTime nowLocal = DateTime.Now;
-            var agenda = new AgendaData
-            {
-                Events = calendar.Items,
-                Tasks = todoist.Items,
-                CalendarUtc = calendar.FetchedUtc,
-                TasksUtc = todoist.FetchedUtc,
-                CalendarStatus = calendar.Status,
-                TasksStatus = todoist.Status,
-                TodoistConnected = todoist.Connected,
-            };
+            AgendaData agenda = AgendaNow();
             ForgetFinishedTasks();
-            views = Views.Build(settings, nowLocal, weather.Latest, media.Current, agenda, agendaUi);
+            bool briefing = settings.Briefing.Enabled && DateTime.UtcNow < briefingUntilUtc;
+            views = Views.Build(settings, nowLocal, weather.Latest, media.Current, agenda, agendaUi, briefing);
+            if (briefing && briefingNotice)
+            {
+                briefingNotice = false;
+                if (Reminders.Allowed(settings.Notifications, panelVisible, inGame))
+                    Notify.Show("Good morning", Reminders.BriefingText(views[0]), null, DateTime.Now.AddHours(3));
+            }
             string pickId = null;
             if (manualId != null && DateTime.UtcNow < manualUntilUtc && views.Any(v => v.Id == manualId)) pickId = manualId;
             else { manualId = null; held = false; }
@@ -197,6 +204,72 @@ sealed class WidgetContext : ApplicationContext
         finally { ticking = false; }
     }
 
+    // Every event (Spark, iCloud, links) and task as the views read them.
+    AgendaData AgendaNow() => new()
+    {
+        Events = calendar.Items.Concat(feeds.Items).ToList(),
+        Tasks = todoist.Items,
+        CalendarUtc = calendar.FetchedUtc,
+        TasksUtc = todoist.FetchedUtc,
+        CalendarStatus = calendar.Status,
+        FeedsStatus = feeds.Status,
+        TasksStatus = todoist.Status,
+        TodoistConnected = todoist.Connected,
+        CalendarOn = settings.Agenda.Calendar || feeds.On,
+    };
+
+    // The morning briefing: the first time you're at the PC after 4 AM following a few hours away (asleep, the
+    // PC asleep or locked, or signing in), Glance shows your day for a few minutes. Late-night sessions don't count.
+    void CheckMorning(DateTime now)
+    {
+        DateTime utc = DateTime.UtcNow;
+        if ((utc - lastMorningCheckUtc).TotalHours >= 3) morningPending = true; // Glance was asleep with the PC
+        lastMorningCheckUtc = utc;
+        long idle = Native.IdleMilliseconds();
+        if (idle >= 3 * 3600_000L) morningPending = true;
+        if (now.Hour < 4) { morningPending = false; return; }
+        string today = Reminders.Today(now);
+        if (!settings.Briefing.Enabled || !morningPending || state.LastBriefing == today || idle > 60_000) return;
+        morningPending = false;
+        state.LastBriefing = today;
+        state.Save();
+        StartBriefing();
+        Log.Write("morning briefing");
+    }
+
+    void StartBriefing()
+    {
+        briefingUntilUtc = DateTime.UtcNow.AddMinutes(settings.Briefing.Minutes);
+        briefingNotice = settings.Briefing.Notify;
+        manualId = null;
+        held = false;
+    }
+
+    // Reminders a few minutes before events (and at a timed task's time), as Windows notifications, while
+    // windows cover Glance (or always, as chosen). Each goes out once, even across restarts.
+    void CheckReminders(DateTime now)
+    {
+        if (DateTime.UtcNow < nextReminderUtc) return;
+        nextReminderUtc = DateTime.UtcNow.AddSeconds(5);
+        List<AgendaItem> merged = Views.Merged(settings, AgendaNow());
+        List<AgendaItem> due = Reminders.Due(settings.Notifications, merged, now, state.Notified);
+        if (due.Count == 0) return;
+        bool allowed = Reminders.Allowed(settings.Notifications, panelVisible, inGame);
+        foreach (AgendaItem i in due)
+        {
+            state.Notified[Reminders.Key(i)] = DateTime.UtcNow;
+            if (!allowed) continue;
+            var (title, body) = Reminders.Text(i, now);
+            if (i.Source == AgendaSource.Todoist)
+                Notify.Show(title, body, "https://app.todoist.com/app/task/" + Uri.EscapeDataString(i.Id), i.Start.AddHours(2),
+                            ("Open in Todoist", "https://app.todoist.com/app/task/" + Uri.EscapeDataString(i.Id)));
+            else
+                Notify.Show(title, body, null, i.End > i.Start ? i.End : i.Start.AddHours(1),
+                            ("Join", Agenda.MeetingLink(i.Where, i.Notes)), ("Directions", Agenda.Directions(Agenda.Place(i))));
+        }
+        state.Save();
+    }
+
     void OnPowerModeChanged(object sender, Microsoft.Win32.PowerModeChangedEventArgs e)
     {
         if (e.Mode == Microsoft.Win32.PowerModes.Resume) woke = true;
@@ -228,6 +301,7 @@ sealed class WidgetContext : ApplicationContext
     {
         ViewModel vm = views[current];
         AgendaRow row = e.Index >= 0 && vm.Rows != null && e.Index < vm.Rows.Count ? vm.Rows[e.Index] : null;
+        if (vm.Id == "briefing") briefingUntilUtc = DateTime.MinValue; // using the briefing ends it
         switch (e.Hit)
         {
             case HitKind.Dot: SwitchTo(e.Index); return;
@@ -247,7 +321,11 @@ sealed class WidgetContext : ApplicationContext
             case HitKind.Undo: if (e.Item != null) agendaUi.Completing.Remove(e.Item); break;
             case HitKind.TaskOpen: if (e.Item != null) Open.Url("https://app.todoist.com/app/task/" + Uri.EscapeDataString(e.Item)); break;
             case HitKind.EventOpen: if (row != null) agendaUi.CardId = row.ItemId; break;
-            case HitKind.More: agendaUi.Page++; break;
+            case HitKind.More:
+                if (row?.Fold == true) { agendaUi.ShowOverdue = !agendaUi.ShowOverdue; agendaUi.Page = 0; }
+                else if (vm.Id == "tomorrow") agendaUi.TomorrowPage++;
+                else agendaUi.Page++;
+                break;
             case HitKind.AddTask: ShowQuickAdd(); break;
             case HitKind.CardClose: agendaUi.CardId = null; break;
             case HitKind.CardDirections: Open.Url(vm.Card?.MapsUrl); break;
@@ -278,6 +356,7 @@ sealed class WidgetContext : ApplicationContext
     {
         int n = views.Count;
         SeenHint();
+        briefingUntilUtc = DateTime.MinValue; // switching away ends the morning briefing
         if (n < 2) return;
         int next = ((current + dir) % n + n) % n;
         pendingDir = dir;
@@ -290,6 +369,7 @@ sealed class WidgetContext : ApplicationContext
     {
         int n = views.Count;
         SeenHint();
+        briefingUntilUtc = DateTime.MinValue;
         if (n < 2) return;
         int next = Math.Clamp(index, 0, n - 1);
         pendingDir = next >= current ? 1 : -1;
@@ -372,6 +452,16 @@ sealed class WidgetContext : ApplicationContext
         }
     }
 
+    void MoveTask(AgendaItem task, string day)
+    {
+        Hold();
+        Task.Run(async () =>
+        {
+            string error = await todoist.MoveTo(task, day);
+            onUi.Enqueue(() => Toast(error == null ? "MOVED TO " + day.ToUpperInvariant() : "COULDN'T MOVE IT: " + error.ToUpperInvariant(), error == null ? 2.5 : 5));
+        });
+    }
+
     void ShowQuickAdd()
     {
         if (quickAdd != null && !quickAdd.IsDisposed) { quickAdd.Activate(); return; }
@@ -423,10 +513,12 @@ sealed class WidgetContext : ApplicationContext
                 break;
             case ViewKind.Agenda:
                 AgendaItem task = itemId == null ? null : todoist.Items.FirstOrDefault(t => t.Id == itemId);
-                AgendaItem ev = itemId == null || task != null ? null : calendar.Items.FirstOrDefault(c => c.Id == itemId);
+                AgendaItem ev = itemId == null || task != null ? null : calendar.Items.Concat(feeds.Items).FirstOrDefault(c => c.Id == itemId);
                 if (task != null)
                 {
                     Item("Complete “" + Short(task.Title) + "”", () => { agendaUi.Completing[task.Id] = DateTime.UtcNow.AddSeconds(5); Hold(); });
+                    if (!task.Recurring && task.Start.Date < DateTime.Now.Date) Item("Move to today", () => MoveTask(task, "today"));
+                    if (!task.Recurring && task.Start.Date <= DateTime.Now.Date) Item("Move to tomorrow", () => MoveTask(task, "tomorrow"));
                     Item("Open in Todoist", () => Open.Url("https://app.todoist.com/app/task/" + Uri.EscapeDataString(task.Id)));
                     items.Add(new ToolStripSeparator());
                 }
@@ -440,7 +532,9 @@ sealed class WidgetContext : ApplicationContext
                 }
                 if (vm.CanAdd) Item("Add a task…", ShowQuickAdd);
                 if (settings.Agenda.Todoist) Item("Open Todoist", () => Open.Url("https://app.todoist.com/app/today"));
-                Item("Refresh the agenda", () => { calendar.Tick(settings.Agenda, true); todoist.Tick(settings.Agenda, true); });
+                if (vm.Id == "agenda" && vm.Rows != null && vm.Rows.Any(r => r.Fold))
+                    Item(agendaUi.ShowOverdue ? "Fold the overdue tasks" : "Show the overdue tasks", () => { agendaUi.ShowOverdue = !agendaUi.ShowOverdue; agendaUi.Page = 0; Hold(); });
+                Item("Refresh the agenda", () => { calendar.Tick(settings.Agenda, true); feeds.Tick(settings.Agenda, true); todoist.Tick(settings.Agenda, true); });
                 break;
             case ViewKind.NextUp:
                 if (vm.JoinUrl != null) Item("Join the meeting", () => Open.Url(vm.JoinUrl));
@@ -455,6 +549,8 @@ sealed class WidgetContext : ApplicationContext
             case ViewKind.Clock:
             case ViewKind.Home:
                 if (settings.Weather.Enabled) Item("Forecast", OpenForecast);
+                if (vm.Id == "briefing") Item("Done with the briefing", () => briefingUntilUtc = DateTime.MinValue);
+                else if (settings.Briefing.Enabled) Item("Show the morning briefing", () => { StartBriefing(); briefingNotice = false; });
                 break;
         }
         if (items.Count > 0 && items[^1] is not ToolStripSeparator) items.Add(new ToolStripSeparator());
@@ -466,6 +562,7 @@ sealed class WidgetContext : ApplicationContext
         {
             weather.Force();
             calendar.Tick(settings.Agenda, true);
+            feeds.Tick(settings.Agenda, true);
             todoist.Tick(settings.Agenda, true);
             foreach (Overlay o in overlays) o.MarkStale();
         });
@@ -682,12 +779,17 @@ sealed class Overlay : IDisposable
     string ItemAt(Hit h) =>
         h.Index >= 0 && f.View?.Rows != null && h.Index < f.View.Rows.Count ? f.View.Rows[h.Index].ItemId : null;
 
+    /// <summary>On screen and not hidden by windows (notifications "when covered" go out when no display is).</summary>
+    public bool Visible => shown && !covered && !occludedNow;
+    bool occludedNow;
+
     public void Housekeep(IntPtr host, uint ownPid, bool gameMode, bool coveredByFullscreen, bool calm = false)
     {
         bool wasCovered = covered;
         covered = coveredByFullscreen;
         if (wasCovered && !covered) stale = true;
         bool occluded = shown && !covered && panel.IsOccluded(ownPid);
+        occludedNow = occluded;
         animate = !gameMode && !covered && !occluded && !calm;
         if (shown && host != IntPtr.Zero) panel.KeepOnDesktop(host, ownPid);
     }

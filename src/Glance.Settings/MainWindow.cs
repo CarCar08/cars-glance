@@ -29,6 +29,7 @@ sealed class MainWindow : FluentWindow
         ("views", "Views", SymbolRegular.Grid24),
         ("weather", "Weather", SymbolRegular.WeatherPartlyCloudyDay24),
         ("agenda", "Calendar & tasks", SymbolRegular.CalendarLtr24),
+        ("reminders", "Reminders", SymbolRegular.Alert24),
         ("music", "Music", SymbolRegular.MusicNote224),
         ("countdowns", "Countdowns", SymbolRegular.Timer24),
         ("appearance", "Appearance", SymbolRegular.PaintBrush24),

@@ -44,6 +44,7 @@ sealed class Pages
         "views" => Views(),
         "weather" => Weather(),
         "agenda" => AgendaPage(),
+        "reminders" => Reminders(),
         "music" => Music(),
         "countdowns" => Countdowns(),
         "appearance" => Appearance(),
@@ -173,6 +174,8 @@ sealed class Pages
         p.Children.Add(CitySearch());
         p.Children.Add(Section("2.  Your day"));
         p.Children.Add(Card(SymbolRegular.CheckmarkCircle24, "Todoist tasks", TodoistStatus(), TodoistButtons()));
+        p.Children.Add(Card(SymbolRegular.Cloud24, "iCloud calendars", Cred.Exists(Product.CredentialPrefix + "iCloud") ? "Connected." : "With your Apple ID and an app-specific password. Google and Outlook calendars: add their link in Calendar & tasks.",
+            ICloudButton(Cred.Exists(Product.CredentialPrefix + "iCloud"))));
         p.Children.Add(Card(SymbolRegular.CalendarLtr24, "Apple Calendar through Spark", "Only if you use Spark Desktop: Glance reads your calendar from it.", Toggle(s.Agenda.Calendar, v => s.Agenda.Calendar = v)));
         p.Children.Add(Section("3.  Music"));
         p.Children.Add(Card(SymbolRegular.MusicNote224, "Show the song that's playing", "From any player that shows up in Windows' media controls (Spotify, Apple Music, Cider and more).", Toggle(s.NowPlaying.Enabled, v => s.NowPlaying.Enabled = v)));
@@ -384,11 +387,30 @@ sealed class Pages
         p.Children.Add(Card(SymbolRegular.CheckmarkCircle24, "Todoist tasks", "Tasks due today and overdue. Tick one on the widget to complete it (with 5 seconds to undo); + adds a task.",
             Toggle(s.Agenda.Todoist, v => s.Agenda.Todoist = v)));
         p.Children.Add(Card(SymbolRegular.Key24, "Connection", TodoistStatus(), TodoistButtons()));
-        p.Children.Add(Section("Calendar"));
+        p.Children.Add(Card(SymbolRegular.ArrowMinimize24, "Fold overdue tasks", "Two or more overdue tasks show as one line (“3 overdue tasks”). Click it to see them.",
+            Toggle(s.Agenda.FoldOverdue, v => s.Agenda.FoldOverdue = v)));
+        p.Children.Add(Card(SymbolRegular.WeatherMoon24, "Show tomorrow in the evening", "A Tomorrow list follows Today's from this hour (when tomorrow has something).",
+            Choice(new (string, int)[] { ("Never", 0), ("4 PM", 16), ("5 PM", 17), ("6 PM", 18), ("7 PM", 19), ("8 PM", 20), ("9 PM", 21) }, s.Agenda.TomorrowFromHour, v => s.Agenda.TomorrowFromHour = v)));
+
+        p.Children.Add(Section("iCloud Calendar"));
+        bool icloud = Cred.Exists(Product.CredentialPrefix + "iCloud");
+        p.Children.Add(Card(SymbolRegular.Cloud24, "iCloud calendars", icloud
+                ? "Connected. The app-specific password is kept in Windows Credential Manager on this PC only."
+                : "Not connected. Connect with your Apple ID and an app-specific password (made at account.apple.com). Works without Spark.",
+            icloud ? Row(Toggle(s.Agenda.ICloud, v => s.Agenda.ICloud = v), ICloudButton(true)) : ICloudButton(false)));
+        if (icloud && s.Agenda.ICloud) p.Children.Add(ICloudCalendars());
+
+        p.Children.Add(Section("Calendar links"));
+        p.Children.Add(Note("Any calendar with an iCal link: Google (Settings › your calendar › “Secret address in iCal format”), Outlook (Publish a calendar › ICS), " +
+                            "a team's or school's schedule. Glance downloads it every 15 minutes. A link can be private: it stays in this PC's settings.", 13, new Thickness(2, 0, 0, 10)));
+        foreach (CalendarFeed f in s.Agenda.Feeds.ToList()) p.Children.Add(FeedCard(f));
+        p.Children.Add(AddFeed());
+
+        p.Children.Add(Section("Spark"));
         string spark = FindSpark();
         p.Children.Add(Card(SymbolRegular.Mail24, "Apple Calendar through Spark", spark != null
-                ? "Spark Desktop is installed. Glance reads the calendar while Spark is open and keeps the last copy when it's closed."
-                : "Spark Desktop isn't installed on this PC. (iCloud, Google and Outlook calendars without Spark arrive in version 1.1.)",
+                ? "Spark Desktop is installed. Glance reads the calendar while Spark is open and keeps the last copy when it's closed. (Not needed if iCloud is connected above: an event in both shows once.)"
+                : "Spark Desktop isn't installed on this PC. Connect iCloud above instead.",
             Toggle(s.Agenda.Calendar, v => s.Agenda.Calendar = v)));
         p.Children.Add(Section("Next up"));
         p.Children.Add(Card(SymbolRegular.Alert24, "Next up", "A countdown to your next event that takes the screen shortly before it starts.", Toggle(s.Agenda.NextUp, v => s.Agenda.NextUp = v)));
@@ -416,6 +438,189 @@ sealed class Pages
             Thread.Sleep(600);
             window.Show("agenda");
         });
+    }
+
+    UIElement ICloudButton(bool connected)
+    {
+        if (!connected) return ActionButton("Connect", SymbolRegular.PlugConnected24, () => RunWidgetThen("--connect-icloud", () => window.Show("agenda")), primary: true);
+        return ActionButton("Disconnect", SymbolRegular.PlugDisconnected24, () =>
+        {
+            var r = System.Windows.MessageBox.Show("Disconnect iCloud? Glance forgets the app-specific password (your calendars aren't changed). You can also revoke it at account.apple.com.",
+                App.WindowTitle, System.Windows.MessageBoxButton.OKCancel, System.Windows.MessageBoxImage.Question);
+            if (r != System.Windows.MessageBoxResult.OK) return;
+            RunWidgetThen("--disconnect-icloud", () => window.Show("agenda"));
+        });
+    }
+
+    // The account's calendars (as the widget last saw them), each with its colour and an on/off switch.
+    UIElement ICloudCalendars()
+    {
+        var list = new StackPanel();
+        List<CalendarInfo> calendars = new();
+        try
+        {
+            string file = Path.Combine(Paths.DataDir, "icloud-calendars.json");
+            if (File.Exists(file)) calendars = JsonSerializer.Deserialize<List<CalendarInfo>>(File.ReadAllText(file)) ?? new();
+        }
+        catch { }
+        if (calendars.Count == 0)
+        {
+            list.Children.Add(Note("The calendars appear here after Glance's first fetch (within a minute of connecting)."));
+            return Panel(list);
+        }
+        foreach (CalendarInfo c in calendars.OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase))
+        {
+            var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            UIElement dot = Dot(c.Color);
+            var name = new TextBlock { Text = c.Name, FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+            string id = c.Id;
+            ToggleSwitch t = Toggle(!s.Agenda.HiddenCalendars.Contains(id), v => { s.Agenda.HiddenCalendars.Remove(id); if (!v) s.Agenda.HiddenCalendars.Add(id); });
+            Grid.SetColumn(name, 1);
+            Grid.SetColumn(t, 2);
+            row.Children.Add(dot);
+            row.Children.Add(name);
+            row.Children.Add(t);
+            list.Children.Add(row);
+        }
+        return Panel(list);
+    }
+
+    static UIElement Dot(string hex)
+    {
+        Color c = Colors.CornflowerBlue;
+        try { if (!string.IsNullOrWhiteSpace(hex)) c = (Color)ColorConverter.ConvertFromString(hex.Length > 7 ? hex[..7] : hex); } catch { }
+        return new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Background = new SolidColorBrush(c), VerticalAlignment = VerticalAlignment.Center };
+    }
+
+    static readonly (string Label, string Hex)[] FeedColors =
+    {
+        ("Its own colour", ""), ("Blue", "#3D8BFF"), ("Green", "#34C759"), ("Orange", "#FF9F0A"),
+        ("Purple", "#AF52DE"), ("Red", "#FF453A"), ("Teal", "#40C8E0"), ("Yellow", "#FFD60A"),
+    };
+
+    UIElement FeedCard(CalendarFeed f)
+    {
+        string host = "";
+        try { host = new Uri(Ics.NormalizeUrl(f.Url) ?? f.Url).Host; } catch { }
+        var remove = new Button { Content = "Remove", Icon = new SymbolIcon { Symbol = SymbolRegular.Delete24 }, Appearance = ControlAppearance.Secondary, Margin = new Thickness(8, 0, 0, 0) };
+        remove.Click += (o, e) =>
+        {
+            s.Agenda.Feeds.Remove(f);
+            changed();
+            window.Show("agenda");
+        };
+        var color = Choice(FeedColors.Select(x => (x.Label, x.Hex)), f.Color ?? "", v => f.Color = v, 150);
+        color.Margin = new Thickness(0, 0, 8, 0);
+        return Card(SymbolRegular.Link24, string.IsNullOrWhiteSpace(f.Name) ? host : f.Name, host,
+            Row(color, Toggle(f.Enabled, v => f.Enabled = v), remove));
+    }
+
+    UIElement AddFeed()
+    {
+        var url = new TextBox { PlaceholderText = "Paste a calendar link (https://… or webcal://…)", Margin = new Thickness(0, 0, 8, 0) };
+        var name = new TextBox { PlaceholderText = "Name (optional)", Width = 170, Margin = new Thickness(0, 0, 8, 0) };
+        var note = Note("", 13, new Thickness(0, 8, 0, 0));
+        note.Visibility = Visibility.Collapsed;
+        void Say(string text) { note.Text = text; note.Visibility = Visibility.Visible; }
+        Button add = null;
+        add = ActionButton("Add", SymbolRegular.Add24, async () =>
+        {
+            string link = Ics.NormalizeUrl(url.Text);
+            if (link == null) { Say("That isn't a web link. Copy the calendar's iCal (ICS) address and paste it here."); return; }
+            if (s.Agenda.Feeds.Any(x => Ics.NormalizeUrl(x.Url) == link)) { Say("That calendar is already here."); return; }
+            add.IsEnabled = false;
+            Say("Checking the link…");
+            try
+            {
+                using HttpResponseMessage res = await Http.GetAsync(link);
+                res.EnsureSuccessStatusCode();
+                string ics = await res.Content.ReadAsStringAsync();
+                if (!ics.Contains("BEGIN:VCALENDAR", StringComparison.OrdinalIgnoreCase)) { Say("That link doesn't lead to a calendar (no iCal data). Check you copied the iCal / ICS address."); return; }
+                string calName = null;
+                try { calName = Ics.Name(Ics.Load(ics)); } catch { }
+                string label = !string.IsNullOrWhiteSpace(name.Text) ? name.Text.Trim() : calName ?? new Uri(link).Host;
+                s.Agenda.Feeds.Add(new CalendarFeed { Name = label, Url = link, Color = "", Enabled = true });
+                changed();
+                window.Show("agenda");
+            }
+            catch (Exception ex)
+            {
+                Say("Couldn't download it: " + (ex is HttpRequestException h && h.StatusCode != null ? "the server answered " + (int)h.StatusCode : "check the link and the connection") + ".");
+            }
+            finally { add.IsEnabled = true; }
+        }, primary: true);
+        var line = new Grid();
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(name, 1);
+        Grid.SetColumn(add, 2);
+        line.Children.Add(url);
+        line.Children.Add(name);
+        line.Children.Add(add);
+        var st = new StackPanel();
+        st.Children.Add(line);
+        st.Children.Add(note);
+        return Panel(st);
+    }
+
+    // Runs the widget with these arguments and, when it's done (a Connect window closed), calls back on the UI thread.
+    void RunWidgetThen(string args, Action after)
+    {
+        try
+        {
+            Process p = Process.Start(new ProcessStartInfo(WidgetExe, args) { UseShellExecute = false });
+            if (p == null) return;
+            Task.Run(() =>
+            {
+                p.WaitForExit();
+                p.Dispose();
+                Thread.Sleep(400);
+                window.Dispatcher.Invoke(after);
+            });
+        }
+        catch (Exception ex) { Log.Write("settings: couldn't run the widget: " + ex.Message); }
+    }
+
+    // ------------------------------------------------------------------ reminders & the morning briefing
+
+    UIElement Reminders()
+    {
+        StackPanel p = Page("Reminders & briefing", "Windows notifications for your events and tasks, and a short look at your day each morning.");
+        p.Children.Add(Section("Notifications"));
+        p.Children.Add(Card(SymbolRegular.Alert24, "Send notifications", "Glance is on the desktop, under your windows: notifications reach you while windows cover it.",
+            Choice(new[] { ("While windows cover Glance", "covered"), ("Always", "always"), ("Never", "off") }, s.Notifications.When, v => s.Notifications.When = v, 230)));
+        p.Children.Add(Card(SymbolRegular.CalendarClock24, "Remind me about events", "With Join and Directions buttons when the event has a meeting link or a place.",
+            Choice(new[] { ("At the start", 0), ("5 minutes before", 5), ("10 minutes before", 10), ("15 minutes before", 15), ("30 minutes before", 30), ("1 hour before", 60) },
+                   s.Notifications.EventMinutes, v => s.Notifications.EventMinutes = v, 200)));
+        p.Children.Add(Card(SymbolRegular.CheckmarkCircle24, "Todoist tasks with a time", "When they're due. (Turn this off if Todoist already reminds you.)",
+            Toggle(s.Notifications.Tasks, v => s.Notifications.Tasks = v)));
+        p.Children.Add(Card(SymbolRegular.Games24, "Quiet during games and videos", "Nothing while a full-screen game or video is in front.",
+            Toggle(s.Notifications.QuietInGames, v => s.Notifications.QuietInGames = v)));
+        var test = Note("", 13, new Thickness(0, 8, 0, 0));
+        test.Visibility = Visibility.Collapsed;
+        var testPanel = new StackPanel();
+        testPanel.Children.Add(Row(ActionButton("Send a test notification", SymbolRegular.Send24, () =>
+        {
+            RunWidget("--test-notification");
+            test.Text = "Sent. If nothing appeared, check Windows Settings › System › Notifications (C.A.R.S. Glance, and Do not disturb).";
+            test.Visibility = Visibility.Visible;
+        })));
+        testPanel.Children.Add(test);
+        p.Children.Add(Panel(testPanel));
+
+        p.Children.Add(Section("Morning briefing"));
+        p.Children.Add(Card(SymbolRegular.WeatherSunny24, "Morning briefing", "The first time you're at your PC after 4 AM, following a few hours away, Glance shows your day: " +
+            "the weather, how many events and the first one, the tasks due and your nearest countdown. Late-night sessions don't count. Right-click Home to see it any time.",
+            Toggle(s.Briefing.Enabled, v => s.Briefing.Enabled = v)));
+        p.Children.Add(Card(SymbolRegular.Timer24, "Keep it up for", "A click or a scroll ends it sooner.",
+            Choice(new[] { ("5 minutes", 5), ("10 minutes", 10), ("15 minutes", 15), ("30 minutes", 30) }, s.Briefing.Minutes, v => s.Briefing.Minutes = v)));
+        p.Children.Add(Card(SymbolRegular.Alert24, "Also as a notification", "When windows cover Glance at that moment (follows the notification choice above).",
+            Toggle(s.Briefing.Notify, v => s.Briefing.Notify = v)));
+        return p;
     }
 
     static string FindSpark()
@@ -736,6 +941,8 @@ sealed class Pages
         b.AppendLine($"First view: {s.FirstView}; clock view: {s.ShowClockView}; order: {string.Join(",", s.ViewOrder)}");
         b.AppendLine($"Weather: {(s.Weather.Enabled ? "on" : "off")}, city set: {s.Weather.HasLocation}, °F: {s.Weather.Fahrenheit}");
         b.AppendLine($"Agenda: {(s.Agenda.Enabled ? "on" : "off")}, Spark: {s.Agenda.Calendar} (installed: {FindSpark() != null}), Todoist: {s.Agenda.Todoist} (connected: {Cred.Exists(Product.CredentialPrefix + "Todoist")}), next up: {s.Agenda.NextUp} {s.Agenda.NextUpMinutes}/{s.Agenda.NextUpHoldMinutes}");
+        b.AppendLine($"Calendars: iCloud {s.Agenda.ICloud} (connected: {Cred.Exists(Product.CredentialPrefix + "iCloud")}, hidden: {s.Agenda.HiddenCalendars.Count}), links: {s.Agenda.Feeds.Count} ({s.Agenda.Feeds.Count(f => f.Enabled)} on), fold overdue: {s.Agenda.FoldOverdue}, tomorrow from: {s.Agenda.TomorrowFromHour}");
+        b.AppendLine($"Notifications: {s.Notifications.When}, events {s.Notifications.EventMinutes} min before, tasks: {s.Notifications.Tasks}, quiet in games: {s.Notifications.QuietInGames}; briefing: {s.Briefing.Enabled} ({s.Briefing.Minutes} min, notify: {s.Briefing.Notify})");
         b.AppendLine($"Music: {(s.NowPlaying.Enabled ? "on" : "off")}, players listed: {s.NowPlaying.Apps.Count}");
         b.AppendLine($"Countdowns: {s.Countdowns.Count} ({s.Countdowns.Count(c => c.Pinned)} pinned)");
         b.AppendLine($"Look: size {s.Appearance.Size}%, glass {s.Appearance.Glass}%, position {s.Appearance.Position}, hidden displays {s.Appearance.HiddenDisplays.Count}, reduce motion {s.Accessibility.ReduceMotion}, high contrast {s.Accessibility.HighContrast}");

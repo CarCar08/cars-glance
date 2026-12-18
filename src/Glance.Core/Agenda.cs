@@ -16,6 +16,11 @@ sealed class AgendaSetting
     public int NextUpHoldMinutes { get; set; } = 5; // stays up this long after the start
     public bool NextUp { get; set; } = true;     // the Next up view (the agenda still shows the event)
     public string SparkPath { get; set; } = "";  // blank: find spark.exe automatically
+    public bool ICloud { get; set; } = true;     // iCloud calendars, once connected in Settings (Apple ID + app-specific password)
+    public List<string> HiddenCalendars { get; set; } = new(); // iCloud calendars you turned off (their ids)
+    public List<CalendarFeed> Feeds { get; set; } = new();     // calendar links (ICS / webcal)
+    public bool FoldOverdue { get; set; } = true;  // two or more overdue tasks fold into one line
+    public int TomorrowFromHour { get; set; } = 18; // the Tomorrow view appears from this hour (0: never)
 }
 
 enum AgendaSource { Calendar, Todoist }
@@ -31,13 +36,15 @@ sealed class AgendaItem
     public Color? Color;          // calendar colour when Spark reports one
     public bool AlsoInTodoist;    // an event that matched a Todoist task (shown once)
     public string Notes = "";     // event notes / task description (for the detail card and meeting links)
+    public bool Recurring;        // Todoist: a repeating task (it isn't moved to tomorrow: completing it moves it on)
 }
 
 // What you're doing with the agenda right now, shared by every display: which page, which event's card is
 // open, which tasks you just ticked (they wait 5 seconds for Undo before Todoist hears about them).
 sealed class AgendaUi
 {
-    public int Page;
+    public int Page, TomorrowPage;
+    public bool ShowOverdue;     // the folded "N overdue tasks" line was opened
     public string CardId;
     public readonly Dictionary<string, DateTime> Completing = new(); // task id -> when it's sent to Todoist (UTC)
     public readonly HashSet<string> Done = new();                     // sent; hidden until the next fetch drops them
@@ -51,9 +58,11 @@ sealed record AgendaCard(string Id, string Title, string When, string Where, str
 sealed class AgendaData
 {
     public List<AgendaItem> Events = new(), Tasks = new();
-    public DateTime CalendarUtc, TasksUtc;     // when each was last fetched successfully
+    public DateTime CalendarUtc, TasksUtc;     // when each was last fetched successfully (CalendarUtc: Spark)
     public string CalendarStatus, TasksStatus; // null when fine
+    public string FeedsStatus;                 // iCloud / calendar links: null when fine
     public bool TodoistConnected;
+    public bool CalendarOn;                    // some calendar is set up (Spark, iCloud or a link)
 }
 
 static class Agenda
@@ -125,6 +134,7 @@ static class Agenda
                 End = end,
                 HasTime = !dateOnly,
                 Priority = t.TryGetProperty("priority", out JsonElement p) && p.TryGetInt32(out int pr) ? Math.Clamp(pr, 1, 4) : 1,
+                Recurring = Bool(due, "is_recurring") == true,
             });
         }
         return list;
@@ -185,7 +195,10 @@ static class Agenda
     // same day (same title, or one title inside the other at about the same time) is shown once, as the event.
     public static List<AgendaItem> Merge(IEnumerable<AgendaItem> events, IEnumerable<AgendaItem> tasks)
     {
-        var evs = events.ToList();
+        // the same event from two calendars (Spark and iCloud both on, a shared calendar also subscribed) shows once
+        var evs = new List<AgendaItem>();
+        foreach (AgendaItem e in events)
+            if (!evs.Any(x => x.Start == e.Start && x.AllDay == e.AllDay && Norm(x.Title) == Norm(e.Title))) evs.Add(e);
         var result = new List<AgendaItem>(evs);
         foreach (AgendaItem t in tasks)
         {
@@ -227,6 +240,17 @@ static class Agenda
         var tasks = all.Where(i => i.Source == AgendaSource.Todoist && !i.HasTime && i.Start.Date == today)
                        .OrderByDescending(i => i.Priority).ThenBy(i => i.Title);
         return timed.Concat(late).Concat(allDay).Concat(tasks).ToList();
+    }
+
+    // Tomorrow's list (the evening preview): timed items by start, then all-day events, then tomorrow's other tasks.
+    public static List<AgendaItem> Tomorrow(List<AgendaItem> all, DateTime now)
+    {
+        DateTime day = now.Date.AddDays(1), after = day.AddDays(1);
+        var timed = all.Where(i => i.HasTime && i.Start >= day && i.Start < after).OrderBy(i => i.Start).ThenBy(i => i.Source);
+        var allDay = all.Where(i => i.AllDay && i.Start < after && i.End > day).OrderBy(i => i.Title);
+        var tasks = all.Where(i => i.Source == AgendaSource.Todoist && !i.HasTime && i.Start.Date == day)
+                       .OrderByDescending(i => i.Priority).ThenBy(i => i.Title);
+        return timed.Concat(allDay).Concat(tasks).ToList();
     }
 
     // The soonest timed item starting within the next few minutes, or one that started less than

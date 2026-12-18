@@ -87,7 +87,7 @@ sealed class ConnectTodoistForm : Form
         Say("Checking with Todoist…", false);
         try
         {
-            List<AgendaItem> tasks = await new TodoistService().FetchTasks(value, null);
+            List<AgendaItem> tasks = (await new TodoistService().FetchTasks(value, null)).Where(t => t.Start.Date <= DateTime.Now.Date).ToList();
             if (!Credentials.Write(value)) { Say("Couldn't save the token to Credential Manager.", true); return; }
             token.Text = "";
             SignalWidget();

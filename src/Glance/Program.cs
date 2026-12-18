@@ -8,13 +8,17 @@
 //   CarsGlance.exe --settings [page]        open the Settings window (CarsGlance.Settings.exe), optionally at a page
 //   CarsGlance.exe --disconnect-todoist     forget the Todoist token (Settings > Calendar & tasks)
 //   CarsGlance.exe --connect-todoist        the window where you paste your own Todoist API token
+//   CarsGlance.exe --connect-icloud         the window for your Apple ID and an app-specific password (iCloud calendars)
+//   CarsGlance.exe --disconnect-icloud      forget the iCloud sign-in (Settings > Calendar & tasks)
+//   CarsGlance.exe --test-notification      show a sample Windows notification (Settings > Notifications)
 //   CarsGlance.exe --migrate-legacy <dir>   one-time: bring settings, calendar cache and the Todoist sign-in over from Desktop Widget
 //   CarsGlance.exe --selftest <file>        check the time, view, settings and layout logic
 //   CarsGlance.exe --agenda-probe <file>    read-only live check of Todoist and the calendar (never writes the token)
 //   CarsGlance.exe --preview <png> --view clock|countdown|done|nowplaying|agenda|nextup [--bg image] [--at yyyy-MM-ddTHH:mm:ss] [--height px] [--weather]
 //                     nowplaying: [--live] (the real song, details in <png>.txt) [--art image] [--title text] [--paused] [--hover 0|1|2]
 //                     motion: [--transition clock|countdown|nowplaying] (a strip of frames switching to that view) [--buttons] (morph, ring, click)
-//                     agenda|nextup: --sample [--empty] [--started] (a made-up day around --at)
+//                     agenda|nextup: --sample [--empty] [--started] (a made-up day around --at) [--overdue] [--show-overdue]
+//                     tomorrow (evening, with --sample), briefing (the morning briefing, with --sample --weather)
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -53,6 +57,14 @@ static class Program
             case "--selftest": return SelfTest.Run(args.Length > 1 ? args[1] : Path.Combine(Path.GetTempPath(), "CarsGlance-selftest.txt"));
             case "--preview": return Preview.Run(args);
             case "--connect-todoist": return ConnectTodoistForm.Run();
+            case "--connect-icloud": return ConnectICloudForm.Run();
+            case "--disconnect-icloud":
+                Credentials.Delete(ICloud.Target);
+                try { File.Delete(FeedService.ICloudListFile); } catch { }
+                Log.Write("iCloud disconnected (from Settings)");
+                ConnectTodoistForm.SignalWidget();
+                return 0;
+            case "--test-notification": return Notify.Test();
             case "--agenda-probe": return AgendaProbe.Run(args.Length > 1 ? args[1] : Path.Combine(Path.GetTempPath(), "CarsGlance-agenda-probe.txt"));
             case "--migrate-legacy": return Legacy.Migrate(args.Length > 1 ? args[1] : null);
         }
@@ -476,7 +488,127 @@ static class SelfTest
         }
         Check("hover easing moves by time, not frames", Math.Abs(Motion.Toward(0, 1, 85, 170) - 0.5f) < 0.001 && Motion.Toward(0.9f, 1, 85, 170) == 1);
 
+        CalendarChecks(Check);
         return results;
+    }
+
+    // 1.1: calendars without Spark, folding, Tomorrow, reminders and the morning briefing.
+    static void CalendarChecks(Action<string, bool> Check)
+    {
+        const string ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Glance selftest//EN\r\nX-WR-CALNAME:Team\r\nX-APPLE-CALENDAR-COLOR:#FF9500FF\r\n" +
+            "BEGIN:VEVENT\r\nUID:weekly-1\r\nDTSTART:20261201T150000Z\r\nDTEND:20261201T160000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=TU\r\nEXDATE:20261208T150000Z\r\n" +
+            "SUMMARY:Standup\r\nLOCATION:https://meet.google.com/abc-defg-hij\r\nEND:VEVENT\r\n" +
+            "BEGIN:VEVENT\r\nUID:weekly-1\r\nRECURRENCE-ID:20261215T150000Z\r\nDTSTART:20261215T170000Z\r\nDTEND:20261215T180000Z\r\nSUMMARY:Standup (moved)\r\nEND:VEVENT\r\n" +
+            "BEGIN:VEVENT\r\nUID:allday-1\r\nDTSTART;VALUE=DATE:20261215\r\nDTEND;VALUE=DATE:20261216\r\nSUMMARY:Holiday party\r\nEND:VEVENT\r\n" +
+            "BEGIN:VEVENT\r\nUID:cancel-1\r\nDTSTART:20261215T200000Z\r\nDTEND:20261215T210000Z\r\nSTATUS:CANCELLED\r\nSUMMARY:Cancelled thing\r\nEND:VEVENT\r\n" +
+            "END:VCALENDAR\r\n";
+        DateTime d15 = new(2026, 12, 15, 0, 0, 0, DateTimeKind.Local);
+        Ical.Net.Calendar cal = Ics.Load(ics);
+        List<AgendaItem> dec15 = Ics.Events(cal, d15, d15.AddDays(1), "Team", null, "t:");
+        DateTime moved = new DateTime(2026, 12, 15, 17, 0, 0, DateTimeKind.Utc).ToLocalTime();
+        Check("ICS: a calendar's own name and colour (Apple's #RRGGBBAA)", Ics.Name(cal) == "Team" && Ics.CalendarColor(cal) is Color oc && oc.R == 255 && oc.G == 0x95 && oc.B == 0);
+        Check("ICS: a moved occurrence replaces the original (and keeps its new time)",
+            dec15.Count(i => i.Title.StartsWith("Standup")) == 1 && dec15.Any(i => i.Title == "Standup (moved)" && i.Start == moved && i.HasTime));
+        Check("ICS: all-day events are all-day, cancelled ones are left out",
+            dec15.Any(i => i.Title == "Holiday party" && i.AllDay && !i.HasTime && i.Start == d15.Date) && !dec15.Any(i => i.Title.StartsWith("Cancelled")));
+        DateTime d8 = new(2026, 12, 8, 0, 0, 0, DateTimeKind.Local), d22 = new(2026, 12, 22, 0, 0, 0, DateTimeKind.Local);
+        List<AgendaItem> dec22 = Ics.Events(cal, d22, d22.AddDays(1), "Team", null, "t:");
+        Check("ICS: a weekly event repeats, minus its excluded date",
+            !Ics.Events(cal, d8, d8.AddDays(1), "Team", null, "t:").Any(i => i.Title == "Standup") &&
+            dec22.Any(i => i.Title == "Standup" && i.Start == new DateTime(2026, 12, 22, 15, 0, 0, DateTimeKind.Utc).ToLocalTime() && i.Group == "Team" && i.Color?.G == 0x95));
+        Check("ICS: each occurrence has its own id; the meeting link is found", dec22.Count(i => i.Title == "Standup") == 1 &&
+            dec22.First(i => i.Title == "Standup").Id != dec15.First(i => i.Title == "Standup (moved)").Id && Agenda.MeetingLink(dec22[0].Where, dec22[0].Notes)?.Contains("meet.google.com") == true);
+        Check("calendar links: webcal becomes https, junk is refused",
+            Ics.NormalizeUrl(" webcal://example.com/cal.ics ") == "https://example.com/cal.ics" && Ics.NormalizeUrl("not a link") == null && Ics.NormalizeUrl("ftp://x/y") == null);
+
+        const string principal = "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/</d:href><d:propstat><d:prop><d:current-user-principal><d:href>/1234/principal/</d:href>" +
+            "</d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>";
+        const string list = "<d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\" xmlns:cs=\"http://calendarserver.org/ns/\">" +
+            "<d:response><d:href>/1234/calendars/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>" +
+            "<d:response><d:href>/1234/calendars/home/</d:href><d:propstat><d:prop><d:displayname>Home</d:displayname><d:resourcetype><d:collection/><c:calendar/></d:resourcetype>" +
+            "<c:supported-calendar-component-set><c:comp name=\"VEVENT\"/></c:supported-calendar-component-set><a:calendar-color>#1D9BF6FF</a:calendar-color><cs:getctag>tag-7</cs:getctag></d:prop>" +
+            "<d:status>HTTP/1.1 200 OK</d:status></d:propstat><d:propstat><d:prop><d:getetag/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response>" +
+            "<d:response><d:href>/1234/calendars/tasks/</d:href><d:propstat><d:prop><d:displayname>Reminders</d:displayname><d:resourcetype><d:collection/><c:calendar/></d:resourcetype>" +
+            "<c:supported-calendar-component-set><c:comp name=\"VTODO\"/></c:supported-calendar-component-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>" +
+            "<d:response><d:href>/1234/calendars/inbox/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:schedule-inbox/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>" +
+            "</d:multistatus>";
+        List<CalendarInfo> found = CalDav.Calendars(list);
+        Check("CalDAV: who you are, from the principal reply", CalDav.Href(principal, CalDav.D + "current-user-principal") == "/1234/principal/");
+        Check("CalDAV: only event calendars are listed, with their colour and change tag",
+            found.Count == 1 && found[0].Name == "Home" && found[0].Id == "/1234/calendars/home/" && found[0].Color == "#1D9BF6" && found[0].Tag == "tag-7");
+        string report = "<d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:response><d:href>/1234/calendars/home/a.ics</d:href><d:propstat><d:prop><c:calendar-data>" +
+            System.Security.SecurityElement.Escape(ics) + "</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>";
+        List<string> data = CalDav.CalendarData(report);
+        Check("CalDAV: the events' iCalendar text comes out whole", data.Count == 1 && Ics.Events(data[0], d15, d15.AddDays(1), "Home", null, "i:").Count == 2);
+        Check("CalDAV: the date range asked for is in UTC", CalDav.EventsQuery(new DateTime(2026, 12, 15, 6, 0, 0, DateTimeKind.Utc), new DateTime(2026, 12, 18, 6, 0, 0, DateTimeKind.Utc))
+            .Contains("start=\"20261215T060000Z\" end=\"20261218T060000Z\""));
+
+        // the same event from Spark and iCloud shows once
+        var at10 = new DateTime(2026, 12, 15, 10, 0, 0, DateTimeKind.Local);
+        var spark = new AgendaItem { Source = AgendaSource.Calendar, Id = "s1", Title = "Dentist", Start = at10, End = at10.AddHours(1), HasTime = true };
+        var icloud = new AgendaItem { Source = AgendaSource.Calendar, Id = "i1", Title = "Dentist ", Start = at10, End = at10.AddHours(1), HasTime = true };
+        Check("an event in two calendars shows once", Agenda.Merge(new[] { spark, icloud }, Array.Empty<AgendaItem>()).Count == 1);
+
+        // folding overdue tasks, Tomorrow
+        Settings s = Settings.Parse("{}");
+        var now = new DateTime(2026, 12, 15, 19, 30, 0, DateTimeKind.Local);
+        AgendaItem Task(string id, DateTime day, bool time = false) => new() { Source = AgendaSource.Todoist, Id = id, Title = "Task " + id, Start = day, End = day, HasTime = time };
+        var tasks = new List<AgendaItem> { Task("a", now.Date.AddDays(-3)), Task("b", now.Date.AddDays(-2)), Task("c", now.Date.AddDays(-1)), Task("d", now.Date), Task("e", now.Date.AddDays(1)) };
+        var tomorrowEvent = new AgendaItem { Source = AgendaSource.Calendar, Id = "t1", Title = "Flight", Start = now.Date.AddDays(1).AddHours(9), End = now.Date.AddDays(1).AddHours(11), HasTime = true };
+        var data15 = new AgendaData { Events = new() { tomorrowEvent }, Tasks = tasks, TodoistConnected = true, CalendarOn = true };
+        var ui = new AgendaUi();
+        ViewModel folded = Views.AgendaView(s, data15, Agenda.Merge(data15.Events, tasks), now, ui);
+        Check("two or more overdue tasks fold into one line", folded.Rows.Count == 2 && folded.Rows[0].Fold && folded.Rows[0].Title == "3 overdue tasks" && folded.Rows[1].ItemId == "d");
+        ui.ShowOverdue = true;
+        ViewModel opened = Views.AgendaView(s, data15, Agenda.Merge(data15.Events, tasks), now, ui);
+        Check("opening the fold shows them (and the line stays to fold them again)",
+            opened.Rows[0].Fold && opened.Rows[0].Right == "Hide" && opened.Rows[1].ItemId == "a" && opened.Rows[2].ItemId == "b" && opened.Rows[^1].More);
+        Check("today's list leaves tomorrow's task for tomorrow", !folded.Rows.Any(r => r.ItemId == "e") && !opened.Rows.Any(r => r.ItemId == "e"));
+        List<ViewModel> evening = Views.Build(s, now, null, null, data15, new AgendaUi());
+        int ai = evening.FindIndex(v => v.Id == "agenda"), ti = evening.FindIndex(v => v.Id == "tomorrow");
+        Check("in the evening a Tomorrow list follows Today's", ti == ai + 1 && evening[ti].Title == "TOMORROW" && evening[ti].Rows.Select(r => r.ItemId).SequenceEqual(new[] { "t1", "e" }));
+        Check("in the morning there's no Tomorrow list", !Views.Build(s, now.Date.AddHours(9), null, null, data15, new AgendaUi()).Any(v => v.Id == "tomorrow"));
+
+        // reminders
+        var n = new NotificationSetting();
+        var soon = new AgendaItem { Source = AgendaSource.Calendar, Id = "m", Title = "Meeting", Start = now.AddMinutes(8), End = now.AddMinutes(38), HasTime = true, Where = "Room 4" };
+        var later = new AgendaItem { Source = AgendaSource.Calendar, Id = "l", Title = "Later", Start = now.AddMinutes(30), End = now.AddMinutes(60), HasTime = true };
+        var allDay = new AgendaItem { Source = AgendaSource.Calendar, Id = "ad", Title = "Holiday", Start = now.Date, End = now.Date.AddDays(1), AllDay = true };
+        AgendaItem dueTask = Task("x", now.AddMinutes(-1), true);
+        var sent = new Dictionary<string, DateTime>();
+        List<AgendaItem> due = Reminders.Due(n, new List<AgendaItem> { soon, later, allDay, dueTask }, now, sent);
+        Check("reminders: an event 10 minutes ahead and a task at its time, not later ones or all-day", due.Select(i => i.Id).SequenceEqual(new[] { "x", "m" }));
+        sent[Reminders.Key(soon)] = DateTime.UtcNow;
+        Check("reminders: each goes out once", !Reminders.Due(n, new List<AgendaItem> { soon }, now, sent).Any());
+        Check("reminders: an event's text says when and where", Reminders.Text(soon, now).Body.StartsWith("In 8 minutes") && Reminders.Text(soon, now).Body.Contains("Room 4"));
+        Check("notifications: only while covered, never over a game (by default)",
+            !Reminders.Allowed(n, true, false) && Reminders.Allowed(n, false, false) && !Reminders.Allowed(n, false, true) &&
+            Reminders.Allowed(new NotificationSetting { When = "always" }, true, false) && !Reminders.Allowed(new NotificationSetting { When = "off" }, false, false));
+
+        // the morning briefing
+        var morning = new DateTime(2026, 12, 16, 7, 45, 0, DateTimeKind.Local);
+        var day16 = new AgendaData
+        {
+            Events = new() { tomorrowEvent, new AgendaItem { Source = AgendaSource.Calendar, Id = "y", Title = "Gym", Start = morning.Date.AddHours(18), End = morning.Date.AddHours(19), HasTime = true } },
+            Tasks = tasks, TodoistConnected = true, CalendarOn = true,
+        };
+        var playing = new NowPlayingInfo { Title = "Song", Artist = "Band", Playing = true };
+        List<ViewModel> mv = Views.Build(s, morning, new WeatherNow { Temp = 30, Code = 61, High = 41, Low = 28, RainPct = 70 }, playing, day16, new AgendaUi(), briefing: true);
+        ViewModel b = mv[0];
+        Check("briefing: takes the first view's place, with the whole day",
+            b.Id == "briefing" && b.Title == "GOOD MORNING" && b.Lines.Any(l => l.Label == "TODAY" && l.Text.StartsWith("2 events") && l.Text.Contains("9 AM") && l.Text.Contains("Flight")) &&
+            b.Lines.Any(l => l.Label == "WEATHER" && l.Text.Contains("rain 70%")) && b.Lines.Any(l => l.Label == "TASKS"));
+        Check("briefing: wins over music, not over Next up", Smart.Pick(mv) == 0);
+        Check("briefing: as a notification, one line each", Reminders.BriefingText(b).Contains("Today:  2 events"));
+
+        Settings odd = Settings.Parse("{ \"notifications\": { \"when\": \"sometimes\", \"eventMinutes\": 999 }, \"briefing\": { \"minutes\": 0 }, " +
+                                      "\"agenda\": { \"tomorrowFromHour\": 40, \"feeds\": [ { \"url\": \"nonsense\" }, { \"url\": \"webcal://example.com/a.ics\", \"name\": \"A\" } ] } }");
+        Check("odd 1.1 settings are made safe", odd.Notifications.When == "covered" && odd.Notifications.EventMinutes == 120 && odd.Briefing.Minutes == 1 &&
+            odd.Agenda.TomorrowFromHour == 23 && odd.Agenda.Feeds.Count == 1 && odd.Agenda.Feeds[0].Name == "A");
+        Check("public defaults for 1.1: no links, iCloud waits for you, reminders only when covered, briefing on",
+            s.Agenda.Feeds.Count == 0 && s.Agenda.HiddenCalendars.Count == 0 && s.Notifications.When == "covered" && s.Notifications.QuietInGames && s.Briefing.Enabled);
+        Check("Todoist: a repeating task is marked (it isn't moved to tomorrow)",
+            Agenda.ParseTodoist("{\"results\":[{\"id\":\"r\",\"content\":\"Water plants\",\"due\":{\"date\":\"2026-12-15\",\"is_recurring\":true}}]}", null, out _).Single().Recurring);
     }
 }
 
@@ -607,10 +739,14 @@ static class Preview
                     Ev("Team call about the spring launch", 18, 30, 30, ""),
                     new() { Source = AgendaSource.Calendar, Id = "bday", Title = "Mom's birthday", Start = d, End = d.AddDays(1), AllDay = true },
                 },
-                Tasks = new List<AgendaItem> { Tk("Pay phone bill", 4, 1, "Bills"), Tk("Pick up prescription", 3, 0, "Errands") },
+                Tasks = new List<AgendaItem> { Tk("Pay phone bill", 4, 1, "Bills"), Tk("Pick up prescription", 3, 0, "Errands"), Tk("Pack for the trip", 3, -1, "Trip") },
                 CalendarUtc = DateTime.UtcNow,
                 TodoistConnected = true,
+                CalendarOn = true,
             };
+            agenda.Events.Add(Ev("Flight to Denver", 24 + 9, 10, 150, "Airport, Terminal B"));
+            // --overdue: enough late tasks to fold into one line
+            if (Array.IndexOf(args, "--overdue") >= 0) agenda.Tasks.AddRange(new[] { Tk("Renew passport", 2, 3, "Admin"), Tk("Return library books", 1, 2, "") });
             if (Array.IndexOf(args, "--empty") >= 0)
                 agenda = new AgendaData { Events = new List<AgendaItem> { Ev("Haircut", 33, 0, 45, "") }, CalendarUtc = DateTime.UtcNow };
         }
@@ -645,13 +781,15 @@ static class Preview
         var ui = new AgendaUi();
         if (agenda != null && Array.IndexOf(args, "--ticked") >= 0 && agenda.Tasks?.Count > 0) ui.Completing[agenda.Tasks[0].Id] = DateTime.UtcNow.AddSeconds(5);
         if (agenda != null && Array.IndexOf(args, "--card") >= 0 && agenda.Events?.Count > 0) ui.CardId = agenda.Events[0].Id;
-        List<ViewModel> views = Views.Build(settings, at, weather, media, agenda, ui);
+        if (Array.IndexOf(args, "--show-overdue") >= 0) ui.ShowOverdue = true;
+        List<ViewModel> views = Views.Build(settings, at, weather, media, agenda, ui, briefing: view == "briefing");
         int IndexOf(string name)
         {
+            if (name == "tomorrow") return Math.Max(0, views.FindIndex(v => v.Id == "tomorrow"));
             ViewKind k = name switch
             {
                 "nowplaying" => ViewKind.NowPlaying, "countdown" or "done" => ViewKind.Countdown,
-                "agenda" => ViewKind.Agenda, "nextup" => ViewKind.NextUp, "home" => ViewKind.Home, _ => ViewKind.Clock,
+                "agenda" => ViewKind.Agenda, "nextup" => ViewKind.NextUp, "home" or "briefing" => ViewKind.Home, _ => ViewKind.Clock,
             };
             return Math.Max(0, views.FindIndex(v => v.Kind == k));
         }

@@ -138,6 +138,8 @@ sealed class Settings
     public WeatherSetting Weather { get; set; } = new();
     public NowPlayingSetting NowPlaying { get; set; } = new();
     public AgendaSetting Agenda { get; set; } = new();
+    public NotificationSetting Notifications { get; set; } = new();
+    public BriefingSetting Briefing { get; set; } = new();
     public List<CountdownSetting> Countdowns { get; set; } = new();
 
     public static string FilePath => Paths.SettingsFile;
@@ -159,6 +161,15 @@ sealed class Settings
         s.Agenda ??= new AgendaSetting();
         s.Agenda.NextUpMinutes = Math.Clamp(s.Agenda.NextUpMinutes, 1, 120);
         s.Agenda.NextUpHoldMinutes = Math.Clamp(s.Agenda.NextUpHoldMinutes, 0, 60);
+        s.Agenda.HiddenCalendars ??= new List<string>();
+        s.Agenda.Feeds = (s.Agenda.Feeds ?? new List<CalendarFeed>()).Where(f => f != null && Ics.NormalizeUrl(f.Url) != null).ToList();
+        foreach (CalendarFeed f in s.Agenda.Feeds) { f.Name ??= ""; f.Color ??= ""; }
+        s.Agenda.TomorrowFromHour = Math.Clamp(s.Agenda.TomorrowFromHour, 0, 23);
+        s.Notifications ??= new NotificationSetting();
+        if (s.Notifications.When is not ("always" or "off")) s.Notifications.When = "covered";
+        s.Notifications.EventMinutes = Math.Clamp(s.Notifications.EventMinutes, 0, 120);
+        s.Briefing ??= new BriefingSetting();
+        s.Briefing.Minutes = Math.Clamp(s.Briefing.Minutes, 1, 60);
         s.Countdowns ??= new List<CountdownSetting>();
         foreach (CountdownSetting c in s.Countdowns)
         {
@@ -268,10 +279,11 @@ enum RowMarker { None, Bar, Ring }
 
 // One line of the agenda: time on the left, a marker (bar = event, ring = task), the title, a faint note.
 // ItemId/Source say which event or task it is (for clicks); Completing = ticked, waiting 5 s for Undo.
+// Fold = the "N overdue tasks" line: a click shows or hides the overdue tasks.
 sealed record AgendaRow(string Time, bool Alert, RowMarker Marker, Color MarkerColor, string Title, string Right, bool More = false,
-                        string ItemId = null, AgendaSource Source = AgendaSource.Calendar, bool Completing = false)
+                        string ItemId = null, AgendaSource Source = AgendaSource.Calendar, bool Completing = false, bool Fold = false)
 {
-    public string Key => string.Join("\u0002", Time, Alert, Marker, MarkerColor.ToArgb(), Title, Right, More, ItemId, Completing);
+    public string Key => string.Join("\u0002", Time, Alert, Marker, MarkerColor.ToArgb(), Title, Right, More, ItemId, Completing, Fold);
 }
 
 sealed class ViewModel
@@ -311,11 +323,16 @@ static class Views
     static readonly CultureInfo En = CultureInfo.GetCultureInfo("en-US");
 
     // The first view (Home or the clock) always leads; the rest follow the order chosen in Settings.
-    public static List<ViewModel> Build(Settings s, DateTime nowLocal, WeatherNow weather, NowPlayingInfo media, AgendaData agenda = null, AgendaUi ui = null)
+    // briefing: the morning briefing is up (it takes the first view's place until it ends).
+    public static List<ViewModel> Build(Settings s, DateTime nowLocal, WeatherNow weather, NowPlayingInfo media, AgendaData agenda = null, AgendaUi ui = null, bool briefing = false)
     {
         bool home = s.FirstView == "home";
-        List<AgendaItem> merged = s.Agenda.Enabled && agenda != null ? Agenda.Merge(agenda.Events, agenda.Tasks) : null;
-        var list = new List<ViewModel> { home ? Home(s, nowLocal, weather, media, agenda, merged, ui) : Clock(s, nowLocal, weather) };
+        List<AgendaItem> merged = Merged(s, agenda);
+        var list = new List<ViewModel>
+        {
+            briefing ? Briefing(s, nowLocal, weather, agenda, merged, ui)
+            : home ? Home(s, nowLocal, weather, media, agenda, merged, ui) : Clock(s, nowLocal, weather),
+        };
         foreach (string part in s.ViewOrder)
         {
             switch (part)
@@ -331,6 +348,9 @@ static class Views
                     break;
                 case "agenda" when merged != null:
                     list.Add(AgendaView(s, agenda, merged, nowLocal, ui));
+                    // in the evening, tomorrow's list follows today's (only when tomorrow has something)
+                    if (s.Agenda.TomorrowFromHour > 0 && nowLocal.Hour >= s.Agenda.TomorrowFromHour && Agenda.Tomorrow(merged, nowLocal).Count > 0)
+                        list.Add(AgendaView(s, agenda, merged, nowLocal, ui, tomorrow: true));
                     break;
                 case "nowplaying":
                     ViewModel np = NowPlaying(s, media, nowLocal.ToUniversalTime());
@@ -381,7 +401,7 @@ static class Views
                 string when = on ? "NOW" : next.Start.Date > now.Date ? "TOMORROW " + Agenda.Time(next.Start).ToUpperInvariant() : Agenda.Time(next.Start).ToUpperInvariant();
                 vm.Lines.Add(new HomeLine("NEXT", when + "  ·  " + next.Title, "agenda", on));
             }
-            else if (s.Agenda.Calendar && agenda != null && agenda.CalendarUtc != default) vm.Lines.Add(new HomeLine("NEXT", "Nothing else today", "agenda"));
+            else if (agenda != null && agenda.CalendarOn && (agenda.Events.Count > 0 || agenda.CalendarUtc != default)) vm.Lines.Add(new HomeLine("NEXT", "Nothing else today", "agenda"));
 
             if (s.Agenda.Todoist && agenda?.TodoistConnected == true)
             {
@@ -400,6 +420,40 @@ static class Views
         CountdownSetting soon = s.Countdowns.Where(c => c.Valid && c.AtLocal > now).OrderBy(c => c.AtLocal).FirstOrDefault();
         if (soon != null) vm.Lines.Add(new HomeLine("COUNTDOWN", soon.Name + "  ·  " + Until(soon.AtLocal, now), "countdown:" + soon.Name));
         if (vm.Lines.Count > 5) vm.Lines.RemoveRange(5, vm.Lines.Count - 5);
+        return vm;
+    }
+
+    // Every event (all calendars, duplicates shown once) with Todoist's tasks; null when the agenda is off.
+    public static List<AgendaItem> Merged(Settings s, AgendaData agenda) =>
+        s.Agenda.Enabled && agenda != null ? Agenda.Merge(agenda.Events, agenda.Tasks) : null;
+
+    // The morning briefing: Home's layout (the time on the left) with the whole day on the right: the weather
+    // with today's high and low, how many events and the first one, the tasks due, the nearest countdown.
+    public static ViewModel Briefing(Settings s, DateTime now, WeatherNow weather, AgendaData agenda, List<AgendaItem> merged, AgendaUi ui = null)
+    {
+        ViewModel vm = Home(s, now, weather, null, agenda, merged, ui);
+        vm.Id = "briefing";
+        vm.Title = "GOOD MORNING";
+        vm.Claim = true;
+        var lines = new List<HomeLine>();
+        HomeLine w = vm.Lines.FirstOrDefault(l => l.Target == "weather");
+        if (w != null)
+            lines.Add(weather != null && weather.RainPct >= 30 ? w with { Text = w.Text + "  ·  rain " + weather.RainPct + "%" } : w);
+        if (merged != null && agenda != null && agenda.CalendarOn)
+        {
+            DateTime today = now.Date, tomorrow = today.AddDays(1);
+            List<AgendaItem> events = merged.Where(i => i.Source == AgendaSource.Calendar && i.Start < tomorrow && i.End > today).ToList();
+            AgendaItem first = events.Where(i => i.HasTime && i.Start >= today).OrderBy(i => i.Start).FirstOrDefault();
+            string text = events.Count == 0 ? "No events"
+                : (events.Count == 1 ? "1 event" : events.Count + " events") +
+                  (first != null ? "  ·  first " + Agenda.Time(first.Start) + "  " + first.Title : "");
+            lines.Add(new HomeLine("TODAY", text, "agenda"));
+        }
+        HomeLine tasks = vm.Lines.FirstOrDefault(l => l.Label == "TASKS");
+        if (tasks != null) lines.Add(tasks);
+        HomeLine count = vm.Lines.FirstOrDefault(l => l.Label == "COUNTDOWN");
+        if (count != null) lines.Add(count);
+        vm.Lines = lines;
         return vm;
     }
 
@@ -512,25 +566,47 @@ static class Views
 
     public const int AgendaRowsPerPage = 4;
 
-    public static ViewModel AgendaView(Settings s, AgendaData d, List<AgendaItem> merged, DateTime now, AgendaUi ui = null)
+    // tomorrow: the evening preview of tomorrow's list (same look, its own pages).
+    public static ViewModel AgendaView(Settings s, AgendaData d, List<AgendaItem> merged, DateTime now, AgendaUi ui = null, bool tomorrow = false)
     {
         ui ??= new AgendaUi();
-        List<AgendaItem> today = Agenda.Today(merged, now).Where(i => !(i.Source == AgendaSource.Todoist && ui.Done.Contains(i.Id))).ToList();
+        List<AgendaItem> today = (tomorrow ? Agenda.Tomorrow(merged, now) : Agenda.Today(merged, now))
+                                 .Where(i => !(i.Source == AgendaSource.Todoist && ui.Done.Contains(i.Id))).ToList();
+        // Two or more overdue tasks fold into one line where the first of them was ("3 overdue tasks · SHOW").
+        var entries = today.Select(i => (Item: i, Fold: false)).ToList();
+        List<AgendaItem> overdue = today.Where(i => i.Source == AgendaSource.Todoist && i.Start.Date < now.Date).ToList();
+        if (!tomorrow && s.Agenda.FoldOverdue && overdue.Count >= 2)
+        {
+            int at = entries.FindIndex(e => e.Item == overdue[0]);
+            if (!ui.ShowOverdue) entries.RemoveAll(e => overdue.Contains(e.Item));
+            entries.Insert(at, (null, true));
+        }
         // One page fits four lines; a longer day shows three per page and a "+ N more" line that pages through.
-        int per = today.Count > AgendaRowsPerPage ? AgendaRowsPerPage - 1 : AgendaRowsPerPage;
-        int pages = Math.Max(1, (today.Count + per - 1) / per);
-        int page = ((ui.Page % pages) + pages) % pages;
-        var rows = today.Skip(page * per).Take(per)
-                        .Select(i => Row(i, now, i.Source == AgendaSource.Todoist && ui.Completing.ContainsKey(i.Id))).ToList();
+        int per = entries.Count > AgendaRowsPerPage ? AgendaRowsPerPage - 1 : AgendaRowsPerPage;
+        int pages = Math.Max(1, (entries.Count + per - 1) / per);
+        int wanted = tomorrow ? ui.TomorrowPage : ui.Page;
+        int page = ((wanted % pages) + pages) % pages;
+        var rows = entries.Skip(page * per).Take(per)
+                          .Select(e => e.Fold
+                              ? new AgendaRow("LATE", true, RowMarker.None, Color.Empty, overdue.Count + " overdue tasks", ui.ShowOverdue ? "Hide" : "Show", Source: AgendaSource.Todoist, Fold: true)
+                              : Row(e.Item, now, e.Item.Source == AgendaSource.Todoist && ui.Completing.ContainsKey(e.Item.Id))).ToList();
         if (pages > 1)
         {
-            int after = today.Count - (page + 1) * per;
+            int after = entries.Count - (page + 1) * per;
             string more = after > 0 ? "+ " + after + " more" : "Back to the top";
             rows.Add(new AgendaRow("", false, RowMarker.None, Color.Empty, more + "   ·   " + (page + 1) + " of " + pages, "", true));
         }
 
-        var vm = new ViewModel { Id = "agenda", Kind = ViewKind.Agenda, Title = "TODAY", Rows = rows, CanAdd = s.Agenda.Todoist && d.TodoistConnected };
-        AgendaItem open = ui.CardId == null ? null : merged.FirstOrDefault(i => i.Source == AgendaSource.Calendar && i.Id == ui.CardId);
+        var vm = new ViewModel
+        {
+            Id = tomorrow ? "tomorrow" : "agenda",
+            Kind = ViewKind.Agenda,
+            Title = tomorrow ? "TOMORROW" : "TODAY",
+            Rows = rows,
+            CanAdd = s.Agenda.Todoist && d.TodoistConnected,
+        };
+        // the card opens in the list that holds the event
+        AgendaItem open = ui.CardId == null ? null : today.FirstOrDefault(i => i.Source == AgendaSource.Calendar && i.Id == ui.CardId);
         if (open != null)
         {
             string when = open.AllDay ? "All day" : Agenda.Range(open);
@@ -544,10 +620,11 @@ static class Views
         // a quiet note when the calendar is from the saved copy (Spark closed) or a source has a problem
         if (s.Agenda.Calendar && d.CalendarStatus != null && d.CalendarUtc != default && (DateTime.UtcNow - d.CalendarUtc).TotalMinutes > 10)
             parts.Add("CALENDAR AS OF " + Agenda.Time(d.CalendarUtc.ToLocalTime()).ToUpperInvariant());
+        if (d.FeedsStatus != null) parts.Add(d.FeedsStatus.ToUpperInvariant());
         if (s.Agenda.Todoist && d.TasksStatus != null) parts.Add(d.TasksStatus.ToUpperInvariant());
         vm.Note = string.Join("  ·  ", parts);
 
-        if (today.Count == 0)
+        if (today.Count == 0 && !tomorrow)
         {
             vm.Detail = "Nothing else today";
             AgendaItem first = merged.Where(i => i.Source == AgendaSource.Calendar && i.Start.Date == now.Date.AddDays(1))
@@ -596,7 +673,7 @@ static class Views
 }
 
 // The smart rules: any countdown from its final hour until 10 minutes after zero (so a launch is never
-// missed behind music), then Next up (an event starting within 15 minutes), then Now
+// missed behind music), then Next up (an event starting within 15 minutes), then the morning briefing, then Now
 // Playing while music plays (and a few minutes after a pause), then a pinned countdown, then any countdown
 // in its final 24 hours (or showing its "done" text), otherwise the clock. The agenda is a click away.
 static class Smart
@@ -609,6 +686,8 @@ static class Smart
             if (views[i].Kind == ViewKind.Countdown && views[i].HoursLeft > -HoldDoneHours && views[i].HoursLeft <= FinalHours) return i;
         for (int i = 0; i < views.Count; i++)
             if (views[i].Kind == ViewKind.NextUp) return i;
+        for (int i = 0; i < views.Count; i++)
+            if (views[i].Id == "briefing") return i; // the morning briefing, for its few minutes
         for (int i = 0; i < views.Count; i++)
             if (views[i].Kind == ViewKind.NowPlaying && views[i].Claim) return i;
         for (int i = 0; i < views.Count; i++)

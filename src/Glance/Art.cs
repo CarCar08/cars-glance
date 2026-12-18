@@ -1015,7 +1015,7 @@ sealed class PanelArt : IDisposable
                     AgendaRow row = vm.Rows[k];
                     float cy = AgRowY(k);
                     var line = Rectangle.FromLTRB((int)(AgTitleLeft * s - 10 * s), (int)(cy - 24 * s), (int)Math.Ceiling(AgRight + 6 * s), (int)Math.Ceiling(cy + 24 * s));
-                    if (row.More) { list.Add(new Hit(HitKind.More, line, k)); continue; }
+                    if (row.More || row.Fold) { list.Add(new Hit(HitKind.More, line, k)); continue; }
                     if (row.Source == AgendaSource.Todoist)
                     {
                         if (row.Completing) { list.Add(new Hit(HitKind.Undo, UndoRect(k), k)); continue; }

@@ -2,6 +2,34 @@
 
 Each section becomes the release notes on GitHub. Newest first.
 
+## 1.1.0 — Calendar, tasks and reminders (2026-12-18)
+
+**Your calendars, without Spark**
+- **iCloud Calendar**: Settings › Calendar & tasks › iCloud › Connect. Type your Apple ID and paste an app-specific password you make at account.apple.com (Glance never sees your real Apple password). Your calendars appear with their own colours, each with an on/off switch.
+- **Any calendar link**: paste an iCal (ICS) address from Google Calendar, Outlook, a school or a team. Glance checks it, names it after the calendar, and refreshes it every 15 minutes. Pick a colour or keep the calendar's own; turn it off or remove it any time. `webcal://` links work too.
+- Repeating events, moved or cancelled occurrences, all-day and multi-day events, and time zones all come out right.
+- The same event in two places (say Spark and iCloud) shows once.
+- Each event's colour marks it on the Agenda.
+
+**Tasks**
+- **Overdue tasks fold** into one line, "3 overdue tasks". Click it to see them, click again to fold them away. (Settings › Calendar & tasks to turn it off.)
+- **Move to tomorrow**: right-click a task for Move to tomorrow, or Move to today for a late one. Keeps its time. Repeating tasks aren't offered it, so their repeat stays intact.
+- **Tomorrow in the evening**: from 6 PM (you choose the hour, or never) a Tomorrow list follows Today's when tomorrow has anything on it.
+
+**Reminders**
+- **Windows notifications** for events (10 minutes before by default) and for Todoist tasks with a time, with **Join** and **Directions** buttons when the event has them.
+- They're sent **while windows cover Glance**. When you can see the panel it already tells you. Choose Always or Never in the new **Reminders** page.
+- **Quiet during games and videos**: nothing pops up while something full-screen is in front.
+- Settings › Reminders › Send a test notification.
+
+**Morning briefing**
+- The first time you sit down after 4 AM, following a few hours away, Glance greets you with your day for 10 minutes: the weather (and the chance of rain), how many events and the first one, the tasks due, and your nearest countdown. Late-night sessions don't count.
+- If windows cover Glance at that moment, it comes as a notification too.
+- A click or scroll ends it. Right-click Home › Show the morning briefing brings it back. Turn it off or change how long it stays in Settings › Reminders.
+
+**Also**
+- Copy diagnostics now says which calendars and reminders are on. It never shows links, names or your Apple ID.
+
 ## 1.0.2 — Glance goes blue (2026-11-26)
 
 **New look**
