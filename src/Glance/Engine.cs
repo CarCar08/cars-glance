@@ -22,6 +22,7 @@ sealed class WidgetContext : ApplicationContext
     readonly List<Overlay> overlays = new();
     readonly uint ownPid = (uint)Environment.ProcessId;
     readonly WeatherService weather = new();
+    readonly AlertService weatherAlerts = new();  // US National Weather Service watches and warnings (1.2)
     readonly MediaService media = new();
     readonly CalendarService calendar = new();
     readonly FeedService feeds = new();          // iCloud and calendar links (1.1)
@@ -37,7 +38,7 @@ sealed class WidgetContext : ApplicationContext
     string monitorSignature;
     IntPtr desktopHost;
     double lastHousekeeping = double.MinValue;
-    bool loggedError, ticking;
+    bool loggedError, ticking, alertClaimed;
 
     List<ViewModel> views = new();
     int current;
@@ -138,15 +139,18 @@ sealed class WidgetContext : ApplicationContext
                     woke = clockChanged = false;
                     force = true;
                     weather.Force();
+                    weatherAlerts.Force();
                     foreach (Overlay o in overlays) o.MarkStale();
                 }
                 weather.Tick(settings.Weather);
+                weatherAlerts.Tick(settings.Weather);
                 media.Tick(settings.NowPlaying, gameMode);
                 calendar.Tick(settings.Agenda, force);
                 feeds.Tick(settings.Agenda, force);
                 todoist.Tick(settings.Agenda, force);
                 CheckMorning(DateTime.Now);
                 CheckReminders(DateTime.Now);
+                CheckWeatherAlerts(DateTime.Now);
                 bool checkRequested = checkNow.WaitOne(0);
                 if (settings.CheckForUpdates || checkRequested) updates.Tick(gameMode, checkRequested);
             }
@@ -162,7 +166,11 @@ sealed class WidgetContext : ApplicationContext
             AgendaData agenda = AgendaNow();
             ForgetFinishedTasks();
             bool briefing = settings.Briefing.Enabled && DateTime.UtcNow < briefingUntilUtc;
-            views = Views.Build(settings, nowLocal, weather.Latest, media.Current, agenda, agendaUi, briefing);
+            views = Views.Build(settings, nowLocal, weather.Latest, media.Current, agenda, agendaUi, briefing, AlertsNow());
+            // a new weather warning takes the screen at once, even over a view chosen a minute ago
+            bool claim = views.Any(v => v.Kind == ViewKind.Alert && v.Claim);
+            if (claim && !alertClaimed) { manualId = null; held = false; }
+            alertClaimed = claim;
             if (briefing && briefingNotice)
             {
                 briefingNotice = false;
@@ -270,6 +278,50 @@ sealed class WidgetContext : ApplicationContext
         state.Save();
     }
 
+    // The weather alerts in effect, each marked as seen or not. An update of an alert already seen stays seen.
+    List<WeatherAlert> AlertsNow()
+    {
+        List<WeatherAlert> list = weatherAlerts.Active;
+        bool save = false;
+        foreach (WeatherAlert a in list)
+        {
+            a.Acknowledged = GlanceState.Has(state.AlertsSeen, a);
+            if (a.Acknowledged) save |= GlanceState.Mark(state.AlertsSeen, a);
+        }
+        if (save) state.Save();
+        return list;
+    }
+
+    // "Got it", or switching away from the alert: the watches and warnings showing stop taking over the screen.
+    void AcknowledgeAlerts()
+    {
+        bool save = false;
+        foreach (WeatherAlert a in weatherAlerts.Active.Where(a => a.Level >= AlertLevel.Watch)) save |= GlanceState.Mark(state.AlertsSeen, a);
+        if (save) state.Save();
+    }
+
+    // A notification for each new weather warning (once, even across restarts), following the notification choice;
+    // an extreme one (a tornado warning) comes through even during games.
+    void CheckWeatherAlerts(DateTime now)
+    {
+        if (!settings.Weather.Enabled || !settings.Weather.Alerts) return;
+        List<WeatherAlert> fresh = weatherAlerts.Active.Where(a => a.Level == AlertLevel.Warning && !GlanceState.Has(state.AlertsNotified, a)).ToList();
+        if (fresh.Count == 0) return;
+        string url = Alerts.DetailsUrl(settings.Weather);
+        bool save = false;
+        foreach (WeatherAlert a in fresh)
+        {
+            // quiet during a game: it's told when the game ends, if the warning is still on
+            if (settings.Weather.AlertNotify && Reminders.HeldByGame(settings.Notifications, inGame, a.Extreme)) continue;
+            save |= GlanceState.Mark(state.AlertsNotified, a);
+            Log.Write("weather warning: " + a.Event);
+            if (!settings.Weather.AlertNotify || !Reminders.Allowed(settings.Notifications, panelVisible, inGame, a.Extreme)) continue;
+            var (title, body) = Reminders.AlertText(a, now);
+            Notify.Show(title, body, url, a.Until, ("Details", url));
+        }
+        if (save) state.Save();
+    }
+
     void OnPowerModeChanged(object sender, Microsoft.Win32.PowerModeChangedEventArgs e)
     {
         if (e.Mode == Microsoft.Win32.PowerModes.Resume) woke = true;
@@ -314,7 +366,11 @@ sealed class WidgetContext : ApplicationContext
             case HitKind.Seek: media.Seek(e.Value); break;
             case HitKind.Cover: media.OpenPlayer(); break;
 
-            case HitKind.Weather: OpenForecast(); break;
+            case HitKind.Weather: if (ShowForecast()) return; break;
+            case HitKind.Forecast: OpenForecast(); break;
+            case HitKind.AlertOpen: ShowView("alert"); return;
+            case HitKind.AlertGotIt: AcknowledgeAlerts(); manualId = null; held = false; return;
+            case HitKind.AlertDetails: Open.Url(Alerts.DetailsUrl(settings.Weather)); break;
             case HitKind.Date: ShowKind(ViewKind.Agenda); return;
 
             case HitKind.TaskDone: if (e.Item != null) agendaUi.Completing[e.Item] = DateTime.UtcNow.AddSeconds(5); break;
@@ -338,7 +394,8 @@ sealed class WidgetContext : ApplicationContext
 
             case HitKind.HomeLine:
                 string target = vm.Lines != null && e.Index >= 0 && e.Index < vm.Lines.Count ? vm.Lines[e.Index].Target : null;
-                if (target == "weather") { OpenForecast(); break; }
+                if (target == "weather") { if (ShowForecast()) return; break; }
+                if (target == "alert") { ShowView("alert"); return; }
                 if (target == "agenda") { ShowKind(ViewKind.Agenda); return; }
                 if (target == "nowplaying") { ShowKind(ViewKind.NowPlaying); return; }
                 if (target != null && target.StartsWith("countdown:"))
@@ -356,6 +413,7 @@ sealed class WidgetContext : ApplicationContext
     {
         int n = views.Count;
         SeenHint();
+        if (views[current].Kind == ViewKind.Alert) AcknowledgeAlerts(); // switching away from an alert means it was seen
         briefingUntilUtc = DateTime.MinValue; // switching away ends the morning briefing
         if (n < 2) return;
         int next = ((current + dir) % n + n) % n;
@@ -372,6 +430,7 @@ sealed class WidgetContext : ApplicationContext
         briefingUntilUtc = DateTime.MinValue;
         if (n < 2) return;
         int next = Math.Clamp(index, 0, n - 1);
+        if (next != current && views[current].Kind == ViewKind.Alert) AcknowledgeAlerts();
         pendingDir = next >= current ? 1 : -1;
         manualId = views[next].Id;
         manualUntilUtc = DateTime.UtcNow.AddMinutes(settings.ManualViewMinutes);
@@ -382,6 +441,21 @@ sealed class WidgetContext : ApplicationContext
     {
         int i = views.FindIndex(v => v.Kind == kind);
         if (i >= 0) SwitchTo(i);
+    }
+
+    void ShowView(string id)
+    {
+        int i = views.FindIndex(v => v.Id == id);
+        if (i >= 0) SwitchTo(i);
+    }
+
+    // The Forecast view when it's on (true), otherwise the forecast in the browser.
+    bool ShowForecast()
+    {
+        int i = views.FindIndex(v => v.Kind == ViewKind.Forecast);
+        if (i >= 0) { SwitchTo(i); return true; }
+        OpenForecast();
+        return false;
     }
 
     // Keeps the current view on screen for the usual few minutes (an hour while "Stay on this view" is on).
@@ -475,7 +549,7 @@ sealed class WidgetContext : ApplicationContext
         quickAdd.Show();
     }
 
-    // The forecast for the city in Settings, in the browser (an in-panel forecast arrives with Weather+).
+    // The forecast for the city in Settings, in the browser (the National Weather Service in the US, weather.com elsewhere).
     void OpenForecast()
     {
         WeatherSetting w = settings.Weather;
@@ -546,9 +620,19 @@ sealed class WidgetContext : ApplicationContext
                 if (c != null) Item(c.Pinned ? "Unpin this countdown" : "Pin this countdown", () => SetPinned(c.Name, !c.Pinned));
                 Item("Edit countdowns…", () => OpenSettings("countdowns"));
                 break;
+            case ViewKind.Forecast:
+                Item("Open the forecast in the browser", OpenForecast);
+                Item("Refresh the weather", () => { weather.Force(); weatherAlerts.Force(); });
+                Item("Weather settings…", () => OpenSettings("weather"));
+                break;
+            case ViewKind.Alert:
+                if (vm.Claim) Item("Got it", () => { AcknowledgeAlerts(); manualId = null; held = false; });
+                Item("Details", () => Open.Url(Alerts.DetailsUrl(settings.Weather)));
+                Item("Weather settings…", () => OpenSettings("weather"));
+                break;
             case ViewKind.Clock:
             case ViewKind.Home:
-                if (settings.Weather.Enabled) Item("Forecast", OpenForecast);
+                if (settings.Weather.Enabled) Item("Forecast", () => ShowForecast());
                 if (vm.Id == "briefing") Item("Done with the briefing", () => briefingUntilUtc = DateTime.MinValue);
                 else if (settings.Briefing.Enabled) Item("Show the morning briefing", () => { StartBriefing(); briefingNotice = false; });
                 break;
@@ -561,6 +645,7 @@ sealed class WidgetContext : ApplicationContext
         Item("Refresh", () =>
         {
             weather.Force();
+            weatherAlerts.Force();
             calendar.Tick(settings.Agenda, true);
             feeds.Tick(settings.Agenda, true);
             todoist.Tick(settings.Agenda, true);

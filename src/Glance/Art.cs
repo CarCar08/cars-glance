@@ -260,7 +260,7 @@ sealed class DigitRow : IDisposable
     }
 }
 
-sealed class PanelArt : IDisposable
+sealed partial class PanelArt : IDisposable
 {
     public readonly float S;
     public readonly int W, H, Radius;
@@ -686,6 +686,14 @@ sealed class PanelArt : IDisposable
         {
             DrawHome(g, vm);
         }
+        else if (vm.Kind == ViewKind.Forecast)
+        {
+            DrawForecast(g, vm);
+        }
+        else if (vm.Kind == ViewKind.Alert)
+        {
+            DrawAlert(g, vm);
+        }
         else if (vm.Kind == ViewKind.Clock)
         {
             DigitRow row = RowFor(vm);
@@ -1030,6 +1038,10 @@ sealed class PanelArt : IDisposable
                 break;
             case ViewKind.Countdown:
                 list.Add(new Hit(HitKind.Countdown, Rectangle.FromLTRB((int)(60 * s), (int)(80 * s), (int)(W - 60 * s), (int)(250 * s))));
+                break;
+            case ViewKind.Forecast:
+            case ViewKind.Alert:
+                WeatherHits(g, vm, list);
                 break;
             case ViewKind.Home:
                 for (int k = 0; vm.Lines != null && k < vm.Lines.Count; k++)

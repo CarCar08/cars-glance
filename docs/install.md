@@ -49,5 +49,5 @@ The exit code is 0 on success. A log is written to `%TEMP%\CarsGlance-Setup.log`
 ## Troubleshooting
 
 - **I don't see it.** It's on the desktop layer, under your windows: press <kbd>Win</kbd>+<kbd>D</kbd>. If it still isn't there, start **C.A.R.S. Glance** from the Start menu.
-- **No weather.** Set your city's `latitude` and `longitude` in the settings file (Start menu › C.A.R.S. Glance Settings).
+- **No weather.** Pick your city in Settings › Weather (Start menu › C.A.R.S. Glance Settings).
 - **Something looks wrong.** The log is in `%LOCALAPPDATA%\CARS Glance\logs\glance.log`. Please [open an issue](https://github.com/CarCar08/cars-glance/issues) and include it.

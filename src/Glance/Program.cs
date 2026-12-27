@@ -19,6 +19,7 @@
 //                     motion: [--transition clock|countdown|nowplaying] (a strip of frames switching to that view) [--buttons] (morph, ring, click)
 //                     agenda|nextup: --sample [--empty] [--started] (a made-up day around --at) [--overdue] [--show-overdue]
 //                     tomorrow (evening, with --sample), briefing (the morning briefing, with --sample --weather)
+//                     forecast (with --weather) [--rain-soon] [--snow] [--alert warning|watch|advisory] [--seen]; alert (with --alert)
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -422,7 +423,7 @@ static class SelfTest
         Settings odd = Settings.Parse("{ \"appearance\": { \"size\": 500, \"glass\": -3, \"position\": \"middle\", \"accent\": \"nope\" }, \"viewOrder\": [ \"agenda\", \"bogus\" ], \"firstView\": \"x\" }");
         Check("odd settings are made safe (size, glass, position, accent, order, first view)",
             odd.Appearance.Size == 160 && odd.Appearance.Glass == 0 && odd.Appearance.Position == "center" && odd.Appearance.AccentColor.R == 61 && odd.Appearance.AccentColor.B == 255 &&
-            odd.ViewOrder.SequenceEqual(new[] { "agenda", "nextup", "nowplaying", "countdowns", "clock" }) && odd.FirstView == "home");
+            odd.ViewOrder.SequenceEqual(new[] { "agenda", "forecast", "nextup", "nowplaying", "countdowns", "clock" }) && odd.FirstView == "home");
         Check("countdown distance reads simply", Views.Until(new DateTime(2026, 11, 20, 12, 0, 0), new DateTime(2026, 11, 18, 12, 0, 0)) == "2 days" &&
             Views.Until(new DateTime(2026, 11, 18, 17, 20, 0), new DateTime(2026, 11, 18, 12, 0, 0)) == "5 h 20 min");
         Settings round = Settings.Parse(s.ToJson());
@@ -491,7 +492,135 @@ static class SelfTest
         Check("hover easing moves by time, not frames", Math.Abs(Motion.Toward(0, 1, 85, 170) - 0.5f) < 0.001 && Motion.Toward(0.9f, 1, 85, 170) == 1);
 
         CalendarChecks(Check);
+        WeatherChecks(Check);
         return results;
+    }
+
+    // 1.2 Weather+: the forecast, rain soon, air, UV, sun times, the Forecast view and the NWS alerts.
+    static void WeatherChecks(Action<string, bool> Check)
+    {
+        var now = new DateTime(2026, 12, 18, 14, 20, 0, DateTimeKind.Local); // a Friday afternoon
+        Settings s = Settings.Parse("{ \"weather\": { \"place\": \"Kansas City\", \"latitude\": 39.10, \"longitude\": -94.58 } }");
+        WeatherNow w = Weather.Parse(Samples.ForecastJson(now, wetFrom: 4), DateTime.UtcNow);
+        w.Aqi = 56;
+        Check("forecast: now, 16 hours, 6 days, today's high and low", w.Temp == 41 && w.Feels == 35 && w.Hours.Count == 16 && w.Days.Count == 6 &&
+            w.High == 52 && w.Low == 33 && w.RainPct == 20 && w.IsDay && w.Hours[0].Time == now.Date.AddHours(14));
+        Check("forecast: days keep the city's own dates, sun times are local", w.Days[0].Date == now.Date && w.Days[1].Date == now.Date.AddDays(1) &&
+            w.Days[0].Sunset == now.Date.AddHours(16).AddMinutes(58));
+        Check("rain soon: the first wet 15 minutes, rounded to 5", Weather.RainSoon(w, now.ToUniversalTime()) == "Rain in about 40 min");
+        Check("rain soon: a few minutes when it's about to start", Weather.RainSoon(w, now.Date.AddHours(14).AddMinutes(58).ToUniversalTime()) == "Rain in a few minutes");
+        WeatherNow wet = Weather.Parse(Samples.ForecastJson(now, wetFrom: 4, code: 61), DateTime.UtcNow);
+        Check("rain soon: nothing while it's already raining", Weather.RainSoon(wet, now.ToUniversalTime()) == null);
+        Check("rain soon: snow says snow", Weather.RainSoon(Weather.Parse(Samples.ForecastJson(now, wetFrom: 3, snow: true), DateTime.UtcNow), now.ToUniversalTime()) == "Snow in about 25 min");
+        Check("rain soon: nothing when the next two hours are dry", Weather.RainSoon(Weather.Parse(Samples.ForecastJson(now, wetFrom: -1), DateTime.UtcNow), now.ToUniversalTime()) == null);
+        Check("air quality and UV read in words", Weather.AqiText(42) == "GOOD" && Weather.AqiText(56) == "MODERATE" && Weather.AqiText(151) == "UNHEALTHY" &&
+            Weather.UvText(2.2) == "LOW" && Weather.UvText(6) == "HIGH" && Weather.UvText(7.6) == "VERY HIGH" && Weather.ParseAqi("{ \"current\": { \"us_aqi\": 56 } }") == 56 &&
+            Weather.ParseAqi("{ \"current\": { } }") == -1);
+        Check("sun: the next sunrise or sunset", Weather.SunLine(w, now) == "SUNSET 4:58 PM" && Weather.SunLine(w, now.Date.AddHours(6)) == "SUNRISE 7:31 AM" &&
+            Weather.SunLine(w, now.Date.AddHours(18)) == "SUNRISE 7:32 AM");
+        Check("only city-level positions are sent", WeatherService.ForecastUrl(s.Weather).Contains("latitude=39.10&longitude=-94.58") &&
+            WeatherService.AirUrl(s.Weather).Contains("latitude=39.10&longitude=-94.58") && AlertService.Url(s.Weather) == "https://api.weather.gov/alerts/active?point=39.1,-94.58");
+
+        List<ViewModel> vs = Views.Build(s, now, w, null);
+        ViewModel fc = vs.FirstOrDefault(v => v.Kind == ViewKind.Forecast);
+        ForecastData f = fc?.Forecast;
+        Check("Forecast view: the next 12 hours from the next full hour, 5 days from today",
+            f != null && f.Hours.Count == 12 && f.Hours[0].Label == "3PM" && f.Hours[9].Label == "12AM" && f.Days.Select(d => d.Label).SequenceEqual(new[] { "TODAY", "SAT", "SUN", "MON", "TUE" }) &&
+            f.Days[1].RainPct == 80 && f.Days[1].Low == "38°" && f.Temp == "41°" && f.Desc == "Partly cloudy" && f.Status == "KANSAS CITY");
+        Check("Forecast view: feels like, rain soon, air and the sunset (four lines at most, UV gives way)",
+            f != null && f.Facts.Select(x => x.Text).SequenceEqual(new[] { "Feels like 35°", "Rain in about 40 min", "AIR 56  ·  MODERATE", "SUNSET 4:58 PM" }) && f.Facts[1].Tone == FactTone.Accent);
+        w.Aqi = -1;
+        f = Views.Forecast(s, now, w).Forecast;
+        Check("Forecast view: UV in the daytime when there's room", f.Facts.Any(x => x.Text == "UV 2  ·  LOW"));
+        s.Use24HourClock = true;
+        Check("Forecast view: 24-hour labels", Views.Forecast(s, now, w).Forecast.Hours[0].Label == "15");
+        s.Use24HourClock = false;
+        s.Weather.ForecastView = false;
+        Check("Forecast view: off in Settings, or no weather, means no view",
+            Views.Build(s, now, w, null).All(v => v.Kind != ViewKind.Forecast) && Views.Build(Settings.Parse("{}"), now, null, null).All(v => v.Kind != ViewKind.Forecast));
+        s.Weather.ForecastView = true;
+        HomeLine wl = Views.Build(s, now, w, null)[0].Lines[0];
+        Check("Home: rain on the way replaces the rest of the line, in the accent colour", wl.Text == "41°  ·  Rain in about 40 min" && wl.Alert);
+        Settings old = Settings.Parse("{ \"viewOrder\": [ \"nextup\", \"agenda\", \"nowplaying\", \"countdowns\", \"clock\" ] }");
+        Check("an order saved before 1.2 gets the forecast right after the agenda",
+            old.ViewOrder.SequenceEqual(new[] { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "clock" }));
+        Settings defaults = Settings.Parse(File.ReadAllText(Paths.DefaultSettingsFile));
+        Check("public defaults for 1.2: forecast, rain soon, air quality and alerts on",
+            defaults.Weather.ForecastView && defaults.Weather.RainSoon && defaults.Weather.AirQuality && defaults.Weather.Alerts && defaults.Weather.AlertNotify);
+
+        // alerts
+        List<WeatherAlert> all = Alerts.Parse(Samples.AlertsJson(now, "tornado", "watch", "watch-update", "advisory", "cancel", "test", "amber"), now.ToUniversalTime());
+        Check("alerts: real weather only (no tests, cancels or AMBER alerts), warnings first, a repeated event once",
+            all.Select(a => a.Event).SequenceEqual(new[] { "Tornado Warning", "Winter Storm Watch", "Wind Advisory" }) &&
+            all[0].Level == AlertLevel.Warning && all[0].Extreme && all[1].Level == AlertLevel.Watch && all[2].Level == AlertLevel.Advisory);
+        Check("alerts: the repeated watch carries both ids and lasts the longest",
+            all[1].Keys.Count() == 2 && all[1].Until == now.Date.AddDays(2).AddHours(11) && all[1].Onset == now.Date.AddDays(1).AddHours(5));
+        const string tornado = "Tornado. TAKE COVER NOW! Move to a basement or an interior room on the lowest floor of a sturdy building. Avoid windows.";
+        Check("alerts: what's happening in a sentence (a storm warning says what to do)", Alerts.Summary(all[0]) == tornado && Alerts.Summary(all[1]).StartsWith("Heavy snow possible. Total snow") &&
+            Alerts.Summary(all[2]) == "Gusty winds this afternoon.");
+        Check("alerts: when, in plain words", Alerts.When(all[0], now) == "Until 3:20 PM" && Alerts.When(all[1], now) == "Tomorrow 5 AM to Sun 11 AM" &&
+            Alerts.Until(all[1], now) == "until Sun 11 AM");
+        Check("alerts: a refused position isn't asked about again right away",
+            Alerts.OutOfArea(System.Net.HttpStatusCode.BadRequest) && Alerts.OutOfArea(System.Net.HttpStatusCode.NotFound) &&
+            !Alerts.OutOfArea(System.Net.HttpStatusCode.ServiceUnavailable) && !Alerts.OutOfArea(null));
+        Check("alerts: only for US positions", Alerts.Covers(39.1, -94.58) && Alerts.Covers(21.3, -157.8) && !Alerts.Covers(51.5, -0.1) && !Alerts.Covers(-33.9, 151.2));
+
+        var song = new NowPlayingInfo { Title = "Song", Artist = "Band", Playing = true };
+        List<ViewModel> av = Views.Build(s, now, w, song, alerts: all);
+        ViewModel alert = av[1];
+        Check("a new warning gets its own view, second, and takes the screen over music",
+            alert.Kind == ViewKind.Alert && alert.Claim && av[Smart.Pick(av)] == alert && alert.Title == "WEATHER WARNING" && alert.Detail == "Tornado Warning" &&
+            alert.Footer == "Until 3:20 PM  ·  +1 more alert" && alert.Note == tornado && alert.Level == AlertLevel.Warning);
+        Check("Home: the alert line follows the weather", av[0].Lines.Select(l => l.Label).Take(2).SequenceEqual(new[] { "WEATHER", "ALERT" }) &&
+            av[0].Lines[1].Text == "Tornado Warning  ·  until 3:20 PM" && av[0].Lines[1].Target == "alert" && av[0].Lines[1].Alert);
+        Check("Forecast: the alert names itself in the title row", av.First(v => v.Kind == ViewKind.Forecast).Forecast.Status == "TORNADO WARNING");
+        all[0].Acknowledged = true;
+        av = Views.Build(s, now, w, song, alerts: all);
+        Check("once seen, a warning stays a view but no longer takes over", av.Any(v => v.Kind == ViewKind.Alert && !v.Claim) && av[Smart.Pick(av)].Kind == ViewKind.NowPlaying);
+        List<WeatherAlert> watchOnly = all.Where(a => a.Level != AlertLevel.Warning).ToList();
+        ViewModel wv = Views.Build(s, now, w, null, alerts: watchOnly).FirstOrDefault(v => v.Kind == ViewKind.Alert);
+        Check("a watch is a view that waits its turn", wv != null && wv.Title == "WEATHER WATCH" && !wv.Claim && wv.Footer == "Tomorrow 5 AM to Sun 11 AM");
+        List<WeatherAlert> advisory = all.Where(a => a.Level == AlertLevel.Advisory).ToList();
+        List<ViewModel> adv = Views.Build(s, now, w, null, alerts: advisory);
+        Check("an advisory only shows in the Forecast's title row", adv.All(v => v.Kind != ViewKind.Alert) && adv[0].Lines.All(l => l.Label != "ALERT") &&
+            adv.First(v => v.Kind == ViewKind.Forecast).Forecast.Status == "WIND ADVISORY");
+        s.Weather.Alerts = false;
+        Check("alerts off in Settings: no alert view, no Home line", Views.Build(s, now, w, null, alerts: all).All(v => v.Kind != ViewKind.Alert && (v.Lines == null || v.Lines.All(l => l.Label != "ALERT"))));
+        s.Weather.Alerts = true;
+
+        var state = new GlanceState();
+        GlanceState.Mark(state.AlertsSeen, all[1]);
+        List<WeatherAlert> later = Alerts.Parse(Samples.AlertsJson(now, "watch-update2", "warning-upgrade"), now.ToUniversalTime());
+        Check("an update of a seen alert stays seen; an upgrade to a warning is new",
+            GlanceState.Has(state.AlertsSeen, later.First(a => a.Event == "Winter Storm Watch")) && !GlanceState.Has(state.AlertsSeen, later.First(a => a.Event == "Winter Storm Warning")));
+        state.Prune(now.AddDays(5).ToUniversalTime());
+        Check("seen alerts are forgotten a day after they end", state.AlertsSeen.Count == 0);
+        var n = new NotificationSetting();
+        Check("an extreme warning gets through during a game; others wait",
+            !Reminders.Allowed(n, false, true) && Reminders.Allowed(n, false, true, urgent: true) && !Reminders.Allowed(new NotificationSetting { When = "off" }, false, true, urgent: true));
+        Check("a warning that comes during a game waits for it to end, an extreme one doesn't",
+            Reminders.HeldByGame(n, true, false) && !Reminders.HeldByGame(n, true, true) && !Reminders.HeldByGame(n, false, false) &&
+            !Reminders.HeldByGame(new NotificationSetting { QuietInGames = false }, true, false) && !Reminders.HeldByGame(new NotificationSetting { When = "off" }, true, false));
+        Check("a warning as a notification", Reminders.AlertText(all[0], now) == ("Tornado Warning", "Until 3:20 PM\n" + tornado));
+
+        // drawing: both views draw, and click where they should
+        using var art = new PanelArt(1, 8);
+        all[0].Acknowledged = false;
+        av = Views.Build(s, now, w, song, alerts: all);
+        bool drew = true;
+        foreach (ViewModel v in av.Where(v => v.Kind is ViewKind.Forecast or ViewKind.Alert))
+            try { art.EnsureContent(v); } catch { drew = false; }
+        Check("the Forecast and Alert views draw", drew);
+        var hf = new FrameState { View = av[1], DotCount = av.Count, DotIndex = 1 };
+        List<Hit> hits = art.Hits(hf);
+        Check("alert: Got it and Details", hits.Any(h => h.Kind == HitKind.AlertGotIt) && hits.Any(h => h.Kind == HitKind.AlertDetails));
+        all[0].Acknowledged = true;
+        hf.View = Views.Build(s, now, w, song, alerts: all)[1];
+        Check("alert: once seen, only Details", !art.Hits(hf).Any(h => h.Kind == HitKind.AlertGotIt) && art.Hits(hf).Any(h => h.Kind == HitKind.AlertDetails));
+        hf.View = av.First(v => v.Kind == ViewKind.Forecast);
+        hits = art.Hits(hf);
+        Check("forecast: a click opens the full forecast; the alert in the title row opens the alert",
+            hits.Any(h => h.Kind == HitKind.Forecast) && hits.Any(h => h.Kind == HitKind.AlertOpen && h.Plate) && !new Hit(HitKind.Forecast, Rectangle.Empty).Plate);
     }
 
     // 1.1: calendars without Spark, folding, Tomorrow, reminders and the morning briefing.
@@ -722,7 +851,22 @@ static class Preview
         int height = int.Parse(Arg("--height", "1440"), CultureInfo.InvariantCulture);
         string bgFile = Arg("--bg", null);
         Settings settings = Settings.Parse(SampleSettings);
-        WeatherNow weather = Array.IndexOf(args, "--weather") >= 0 ? new WeatherNow { Temp = 41, Code = 2, High = 52, Low = 33, RainPct = 20, FetchedUtc = DateTime.UtcNow } : null;
+        // --weather: 41° and partly cloudy with the whole forecast (1.2); --rain-soon / --snow: some on the way
+        WeatherNow weather = null;
+        if (Array.IndexOf(args, "--weather") >= 0)
+        {
+            bool snow = Array.IndexOf(args, "--snow") >= 0;
+            weather = Weather.Parse(Samples.ForecastJson(at, Array.IndexOf(args, "--rain-soon") >= 0 || snow ? 2 : -1, snow), DateTime.UtcNow);
+            weather.Aqi = 42;
+        }
+        // --alert warning|watch|advisory: a made-up NWS alert; --seen: already acknowledged (no Got it)
+        List<WeatherAlert> alerts = null;
+        string alertKind = Arg("--alert", null);
+        if (alertKind != null)
+        {
+            alerts = Alerts.Parse(Samples.AlertsJson(at, alertKind switch { "watch" => "watch", "advisory" => "advisory", _ => "tornado" }), at.ToUniversalTime());
+            if (Array.IndexOf(args, "--seen") >= 0) foreach (WeatherAlert a in alerts) a.Acknowledged = true;
+        }
 
         // --sample: a made-up day (relative to --at) for the agenda and next up views
         AgendaData agenda = null;
@@ -784,14 +928,15 @@ static class Preview
         if (agenda != null && Array.IndexOf(args, "--ticked") >= 0 && agenda.Tasks?.Count > 0) ui.Completing[agenda.Tasks[0].Id] = DateTime.UtcNow.AddSeconds(5);
         if (agenda != null && Array.IndexOf(args, "--card") >= 0 && agenda.Events?.Count > 0) ui.CardId = agenda.Events[0].Id;
         if (Array.IndexOf(args, "--show-overdue") >= 0) ui.ShowOverdue = true;
-        List<ViewModel> views = Views.Build(settings, at, weather, media, agenda, ui, briefing: view == "briefing");
+        List<ViewModel> views = Views.Build(settings, at, weather, media, agenda, ui, briefing: view == "briefing", alerts: alerts);
         int IndexOf(string name)
         {
             if (name == "tomorrow") return Math.Max(0, views.FindIndex(v => v.Id == "tomorrow"));
             ViewKind k = name switch
             {
                 "nowplaying" => ViewKind.NowPlaying, "countdown" or "done" => ViewKind.Countdown,
-                "agenda" => ViewKind.Agenda, "nextup" => ViewKind.NextUp, "home" or "briefing" => ViewKind.Home, _ => ViewKind.Clock,
+                "agenda" => ViewKind.Agenda, "nextup" => ViewKind.NextUp, "home" or "briefing" => ViewKind.Home,
+                "forecast" => ViewKind.Forecast, "alert" => ViewKind.Alert, _ => ViewKind.Clock,
             };
             return Math.Max(0, views.FindIndex(v => v.Kind == k));
         }
@@ -946,5 +1091,97 @@ static class Preview
         System.Runtime.InteropServices.Marshal.Copy(d.Scan0, px, 0, px.Length);
         sq.UnlockBits(d);
         return new AlbumArt(size, px, 1, "file");
+    }
+}
+
+// ------------------------------------------------------------------ made-up weather for the checks and previews (1.2)
+
+static class Samples
+{
+    static long U(DateTime local) => new DateTimeOffset(DateTime.SpecifyKind(local, DateTimeKind.Local)).ToUnixTimeSeconds();
+    static string Iso(DateTime local) => new DateTimeOffset(DateTime.SpecifyKind(local, DateTimeKind.Local)).ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture);
+
+    // Open-Meteo's answer around `now`: 41° and partly cloudy, rain tomorrow, snow on Tuesday. wetFrom: the first
+    // wet 15-minute step (0 = the one ending at the current quarter hour), or -1 for two dry hours.
+    public static string ForecastJson(DateTime now, int wetFrom = -1, bool snow = false, int code = 2)
+    {
+        DateTime hour = now.Date.AddHours(now.Hour), quarter = hour.AddMinutes(now.Minute / 15 * 15);
+        bool Day(DateTime t) => t.Hour >= 7 && t.Hour < 17;
+        var hours = Enumerable.Range(0, 16).Select(k => hour.AddHours(k)).ToArray();
+        int[] hourCodes = { code, 2, 3, 3, 3, 61, 61, 3, 2, 1, 0, 0, 0, 0, 1, 2 };
+        var days = Enumerable.Range(0, 6).Select(k => now.Date.AddDays(k)).ToArray();
+        var quarters = Enumerable.Range(0, 10).Select(k => quarter.AddMinutes(15 * k)).ToArray();
+        var json = new
+        {
+            utc_offset_seconds = (int)TimeZoneInfo.Local.GetUtcOffset(now).TotalSeconds,
+            current = new { time = U(quarter), temperature_2m = 41.0, apparent_temperature = 35.0, weather_code = code, is_day = Day(now) ? 1 : 0, precipitation = 0.0 },
+            hourly = new
+            {
+                time = hours.Select(U).ToArray(),
+                temperature_2m = hours.Select((t, k) => 41.0 - 0.8 * k).ToArray(),
+                weather_code = hourCodes,
+                precipitation_probability = new[] { 5, 10, 20, 30, 40, 70, 60, 30, 10, 5, 0, 0, 0, 0, 5, 10 },
+                is_day = hours.Select(t => Day(t) ? 1 : 0).ToArray(),
+                uv_index = hours.Select((t, k) => Day(t) ? Math.Max(0, 2.2 - 0.9 * k) : 0).ToArray(),
+            },
+            daily = new
+            {
+                time = days.Select(U).ToArray(),
+                weather_code = new[] { code, 61, 3, 0, 71, 2 },
+                temperature_2m_max = new[] { 52.0, 48, 44, 39, 33, 40 },
+                temperature_2m_min = new[] { 33.0, 38, 31, 24, 21, 27 },
+                precipitation_probability_max = new[] { 20, 80, 30, 0, 60, 10 },
+                sunrise = days.Select((d, k) => U(d.AddHours(7).AddMinutes(31 + k))).ToArray(),
+                sunset = days.Select((d, k) => U(d.AddHours(16).AddMinutes(58 + k))).ToArray(),
+            },
+            minutely_15 = new
+            {
+                time = quarters.Select(U).ToArray(),
+                precipitation = quarters.Select((q, k) => wetFrom >= 0 && k >= wetFrom ? 0.4 : 0.0).ToArray(),
+                snowfall = quarters.Select((q, k) => snow && wetFrom >= 0 && k >= wetFrom ? 0.3 : 0.0).ToArray(),
+            },
+        };
+        return System.Text.Json.JsonSerializer.Serialize(json);
+    }
+
+    // The NWS's answer around `now` with the alerts named: tornado (an extreme warning now), watch and
+    // watch-update (a winter storm watch from tomorrow, issued twice), advisory, cancel, test, amber (not weather),
+    // and for the "stays seen" check watch-update2 and warning-upgrade.
+    public static string AlertsJson(DateTime now, params string[] kinds)
+    {
+        DateTime d = now.Date;
+        const string takeCover = "TAKE COVER NOW! Move to a basement or an interior room on the lowest floor of a sturdy\nbuilding. Avoid windows.";
+        object F(string id, string ev, string category, string severity, DateTime onset, DateTime ends, string description,
+                 string status = "Actual", string type = "Alert", params string[] refs) => new
+        {
+            type = "Feature",
+            properties = new
+            {
+                id, @event = ev, category, severity, status, messageType = type, onset = Iso(onset), effective = Iso(onset), expires = Iso(ends), ends = Iso(ends),
+                headline = ev + " issued by NWS Example", description, instruction = ev == "Tornado Warning" ? takeCover : "",
+                references = refs.Select(r => new { identifier = r }).ToArray(),
+            },
+        };
+        var features = new List<object>();
+        foreach (string k in kinds)
+            features.Add(k switch
+            {
+                "tornado" => F("t1", "Tornado Warning", "Met", "Extreme", now.AddMinutes(-5), now.AddHours(1),
+                               "At 2:15 PM, a severe thunderstorm capable of producing a tornado was located near Example.\n\nHAZARD...Tornado.\n\nSOURCE...Radar indicated rotation."),
+                "watch" => F("w1", "Winter Storm Watch", "Met", "Severe", d.AddDays(1).AddHours(5), d.AddDays(2).AddHours(9),
+                             "* WHAT...Heavy snow possible. Total snow accumulations of 6 to 10\ninches possible.\n\n* WHERE...Example County."),
+                "watch-update" => F("w2", "Winter Storm Watch", "Met", "Severe", d.AddDays(1).AddHours(7), d.AddDays(2).AddHours(11),
+                             "* WHAT...Heavy snow possible. Total snow accumulations of 6 to 10\ninches possible.\n\n* WHERE...Example County.", type: "Update", refs: "w1"),
+                "watch-update2" => F("w3", "Winter Storm Watch", "Met", "Severe", d.AddDays(1).AddHours(7), d.AddDays(2).AddHours(12),
+                             "* WHAT...Heavy snow possible.", type: "Update", refs: "w2"),
+                "warning-upgrade" => F("x1", "Winter Storm Warning", "Met", "Severe", d.AddDays(1).AddHours(7), d.AddDays(2).AddHours(12),
+                             "* WHAT...Heavy snow expected.", refs: "w2"),
+                "advisory" => F("a1", "Wind Advisory", "Met", "Moderate", now.AddHours(-1), now.AddHours(4), "Gusty winds this afternoon. Secure loose objects."),
+                "cancel" => F("c1", "Flood Warning", "Met", "Severe", now.AddHours(-2), now.AddHours(3), "Cancelled.", type: "Cancel"),
+                "test" => F("x9", "Tornado Warning", "Met", "Extreme", now, now.AddHours(1), "This is a test.", status: "Test"),
+                "amber" => F("m1", "Child Abduction Emergency", "Rescue", "Severe", now, now.AddHours(5), "Not weather."),
+                _ => throw new ArgumentException(k),
+            });
+        return System.Text.Json.JsonSerializer.Serialize(new { type = "FeatureCollection", features });
     }
 }

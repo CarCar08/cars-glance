@@ -2,6 +2,28 @@
 
 Each section becomes the release notes on GitHub. Newest first.
 
+## 1.2.0 — Weather+ (2026-12-26)
+
+**A Forecast view**
+- The next 12 hours and 5 days, with clean weather icons, beside what it's like right now: temperature, feels like, **air quality**, **UV** and the next **sunrise or sunset**.
+- Click the weather on Home or under the big clock to open it. Click inside it for the full forecast in your browser.
+
+**Rain on the way**
+- "Rain in about 20 min" (or snow) on Home and in the Forecast, while it's dry and the next two hours bring some.
+
+**Severe-weather alerts (United States)**
+- Watches and warnings from the National Weather Service for your city, checked every 5 minutes.
+- A new **warning takes over the panel**: what it is, until when, and what to do. **Got it** (or switching views) sends it back; **Details** opens the National Weather Service page. An update of a warning you've seen stays quiet; a watch that becomes a warning speaks up again.
+- **Watches** show as a line on Home, in the Forecast's corner and as their own view, without taking over.
+- A **Windows notification** for each new warning, following your choice in Settings › Reminders. During a full-screen game it waits until you're done, except for extreme warnings (like a tornado warning), which come straight through.
+- Glance checks every few minutes and needs your PC on and online. Keep a phone or weather radio as your main source of warnings.
+
+**Settings › Weather**
+- Switches for the Forecast view, rain on the way, air quality, watches and warnings, and warning notifications. Move or hide the Forecast in Settings › Views.
+
+**Privacy**
+- Two more services get your city's position (rounded to two decimals, nothing else): Open-Meteo's air quality service, and the National Weather Service if your city is in the US. Turn off either in Settings › Weather. Details in docs/privacy.md.
+
 ## 1.1.0 — Calendar, tasks and reminders (2026-12-18)
 
 **Your calendars, without Spark**

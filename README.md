@@ -17,12 +17,13 @@ Glance lives **on the desktop layer**: above your wallpaper, under every window,
 |---|---|
 | ![Now Playing](docs/images/now-playing.png) | **Now Playing.** Cover, title, artist and progress for any player that reports to Windows (Spotify, Apple Music, Cider, your browser…), with previous / play-pause / next. It takes the screen while music plays. |
 | ![Agenda](docs/images/agenda.png) | **Agenda.** Today's events (iCloud, Google, Outlook or any calendar link) and your [Todoist](https://todoist.com) tasks due today or overdue, in the order that matters at a glance. Late tasks fold into one line; in the evening a Tomorrow list follows. An appointment kept in two places shows once. |
+| ![Forecast](docs/images/forecast.png) | **Forecast.** The next 12 hours and 5 days, with air quality, UV and the next sunrise or sunset. It says when rain is about 20 minutes away, and in the US a severe-weather warning takes over the panel and sends a notification. |
 | ![Next up](docs/images/next-up.png) | **Next up.** 15 minutes before a timed event the panel counts down to it, then shows "NOW · STARTED" for a few minutes. |
 | ![Countdown](docs/images/countdown.png) | **Countdowns.** Pin the launch, trip or deadline you're waiting for. In its final hour it takes over, whatever else is on. |
 
 **Use it, don't just look at it.** Tick off tasks (with Undo), open an event for directions or its meeting link, add a task in plain words, jump around a song, scroll over the cover for the player's volume. Right-click for everything else.
 
-**Smart, but yours.** Glance picks the view for you (a countdown's final hour, then Next up, then music, then a pinned countdown, otherwise Home: the time with your weather, what's next, tasks, music and countdown beside it). Scroll over it, click the dots or use the ‹ › arrows to switch; your choice holds for a few minutes.
+**Smart, but yours.** Glance picks the view for you (a severe-weather warning, a countdown's final hour, then Next up, then music, then a pinned countdown, otherwise Home: the time with your weather, what's next, tasks, music and countdown beside it). Scroll over it, click the dots or use the ‹ › arrows to switch; your choice holds for a few minutes.
 
 **Made to stay out of the way.** It pauses every animation while a game or video is full screen, uses about a fifth of a percent of one CPU core, refreshes itself after sleep, and restarts itself if it ever stops unexpectedly.
 
@@ -42,7 +43,7 @@ Uninstall any time from **Settings › Apps › Installed apps › C.A.R.S. Glan
 
 Everything is in the Settings window: Start menu › **C.A.R.S. Glance Settings**, or right-click the panel › Settings. It opens on a short Welcome page the first time. Changes apply within a second.
 
-- **Weather**: search for your city (only its rounded position is ever sent).
+- **Weather**: search for your city (only its rounded position is ever sent). Forecast, rain on the way, air quality and alerts each have a switch.
 - **Todoist**: Calendar & tasks › Connect, then paste your API token (Todoist › Settings › Integrations › Developer).
 - **Calendar**: Calendar & tasks › iCloud › Connect (your Apple ID and an [app-specific password](https://support.apple.com/102654)), or paste any calendar's iCal link (Google, Outlook, a school or team schedule). [Spark](https://sparkmailapp.com) users can read Apple Calendar through Spark instead.
 - **Reminders**: Windows notifications before events and for timed tasks, sent while windows cover Glance, never over a full-screen game. A short morning briefing shows your day the first time you sit down.
@@ -54,7 +55,6 @@ Everything is in the Settings window: Start menu › **C.A.R.S. Glance Settings*
 
 | Version | What's coming |
 |---|---|
-| 1.2 | Weather+: hourly and 5-day forecasts, severe-weather alerts, air quality, UV, sunrise and sunset |
 | 1.3 | Timers, alarms and a focus timer |
 | 1.4 | A markets watchlist and a view-only Coinbase portfolio |
 | 1.5 | A peek hotkey and settings that follow you between PCs |
@@ -62,7 +62,7 @@ Everything is in the Settings window: Start menu › **C.A.R.S. Glance Settings*
 
 ## Privacy
 
-Glance has no account, no telemetry and no ads. It talks only to the services you turn on: Open-Meteo (your city's coordinates), Todoist and iCloud (with your own token or app password, stored in Windows Credential Manager), the calendar links you add, and GitHub (to check for updates). Details: [docs/privacy.md](docs/privacy.md).
+Glance has no account, no telemetry and no ads. It talks only to the services you turn on: Open-Meteo and, in the US, the National Weather Service (your city's coordinates), Todoist and iCloud (with your own token or app password, stored in Windows Credential Manager), the calendar links you add, and GitHub (to check for updates). Details: [docs/privacy.md](docs/privacy.md).
 
 ## Building it yourself
 
@@ -70,6 +70,6 @@ You need the .NET 10 SDK on Windows 10 or 11. `dotnet test` runs the checks; `sc
 
 ## Credits
 
-Weather data by [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0). The installer uses [WPF-UI](https://github.com/lepoco/wpfui). See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Weather data by [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0); watches and warnings from the US [National Weather Service](https://www.weather.gov). The installer uses [WPF-UI](https://github.com/lepoco/wpfui). See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 Glance is part of the C.A.R.S. family with [C.A.R.S. Control](https://github.com/CarCar08/cars-control). MIT licensed.

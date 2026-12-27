@@ -18,6 +18,8 @@ enum HitKind
     NextDirections, NextJoin,                    // Next up
     Countdown,                                   // Countdown
     HomeLine,                                    // Home: a line opens its view (Index = which line)
+    Forecast, AlertOpen,                         // Forecast (1.2): the forecast in the browser; the alert in the title row
+    AlertGotIt, AlertDetails,                    // Alert (1.2)
 }
 
 readonly record struct Hit(HitKind Kind, Rectangle Rect, int Index = -1)
@@ -27,7 +29,7 @@ readonly record struct Hit(HitKind Kind, Rectangle Rect, int Index = -1)
     // Lines of text that get the soft hover plate. Buttons draw their own hover; big areas (a countdown's digits,
     // the album cover) only change the cursor: a plate that size looked like a grey slab on a dark wallpaper (1.0.1).
     public bool Plate => Kind is HitKind.Weather or HitKind.Date or HitKind.TaskOpen or HitKind.EventOpen or HitKind.More
-        or HitKind.NextDirections or HitKind.HomeLine;
+        or HitKind.NextDirections or HitKind.HomeLine or HitKind.AlertOpen;
 }
 
 static class Open

@@ -13,7 +13,8 @@ C.A.R.S. Glance is MIT-licensed (see LICENSE). It includes or uses the following
 
 ## Online services the app talks to (only if you use the feature)
 
-- **Open-Meteo** weather data, licensed under CC BY 4.0: "Weather data by Open-Meteo.com". https://open-meteo.com. Glance sends only the latitude and longitude you set (city level is enough).
+- **Open-Meteo** weather data, licensed under CC BY 4.0: "Weather data by Open-Meteo.com". https://open-meteo.com. Glance sends only the latitude and longitude you set (city level is enough). Its air quality data comes from the Copernicus Atmosphere Monitoring Service (CAMS).
+- **US National Weather Service** watches and warnings (public domain), for cities in the United States. https://www.weather.gov. Glance is not affiliated with or endorsed by the National Weather Service.
 - **Todoist API** (Doist), with the API token you paste yourself. https://developer.todoist.com
 - **iCloud Calendar** (Apple, CalDAV at caldav.icloud.com), with the Apple ID and app-specific password you enter yourself.
 - **The calendar links you add** (Google Calendar, Outlook or any iCal address).

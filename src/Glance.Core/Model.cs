@@ -73,6 +73,11 @@ sealed class WeatherSetting
     public double? Latitude { get; set; }   // city level is plenty: Glance never needs a street address
     public double? Longitude { get; set; }
     public bool Fahrenheit { get; set; } = true;
+    public bool ForecastView { get; set; } = true;   // 1.2: the Forecast view (the next 12 hours and 5 days)
+    public bool RainSoon { get; set; } = true;       // "Rain in about 20 min" on Home and the Forecast
+    public bool AirQuality { get; set; } = true;     // the US air quality index (Open-Meteo's air quality service)
+    public bool Alerts { get; set; } = true;         // US National Weather Service watches and warnings
+    public bool AlertNotify { get; set; } = true;    // a notification when a warning is issued
     [JsonIgnore] public bool HasLocation => Latitude is double la && Longitude is double lo && Math.Abs(la) <= 90 && Math.Abs(lo) <= 180;
 }
 
@@ -130,7 +135,7 @@ sealed class Settings
     public int ManualViewMinutes { get; set; } = 5;
     public string FirstView { get; set; } = "home";      // the view shown when nothing else claims the screen: home or clock
     public bool ShowClockView { get; set; }              // with Home first: also keep the big clock as its own view
-    public List<string> ViewOrder { get; set; } = new() { "nextup", "agenda", "nowplaying", "countdowns", "clock" };
+    public List<string> ViewOrder { get; set; } = new() { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "clock" };
     public bool QuietOnBattery { get; set; } = true;     // on battery saver: no animations
     public bool CheckForUpdates { get; set; } = true;
     public AppearanceSetting Appearance { get; set; } = new();
@@ -143,7 +148,7 @@ sealed class Settings
     public List<CountdownSetting> Countdowns { get; set; } = new();
 
     public static string FilePath => Paths.SettingsFile;
-    public static readonly string[] DefaultOrder = { "nextup", "agenda", "nowplaying", "countdowns", "clock" };
+    public static readonly string[] DefaultOrder = { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "clock" };
 
     static readonly JsonSerializerOptions Json = new()
     {
@@ -189,8 +194,16 @@ sealed class Settings
         s.Accessibility ??= new AccessibilitySetting();
         if (s.Accessibility.ReduceMotion is not ("on" or "off")) s.Accessibility.ReduceMotion = "system";
         var order = new List<string>();
-        foreach (string v in (s.ViewOrder ?? new List<string>()).Concat(DefaultOrder))
+        foreach (string v in s.ViewOrder ?? new List<string>())
             if (Array.IndexOf(DefaultOrder, v) >= 0 && !order.Contains(v)) order.Add(v);
+        foreach (string v in DefaultOrder)
+        {
+            if (order.Contains(v)) continue;
+            // a view added in an update (1.2's forecast) joins right after the agenda; anything else missing goes last
+            int agenda = order.IndexOf("agenda");
+            if (v == "forecast" && agenda >= 0) order.Insert(agenda + 1, v);
+            else order.Add(v);
+        }
         s.ViewOrder = order;
         return s;
     }
@@ -266,7 +279,30 @@ struct Remaining
 
 // ------------------------------------------------------------------ views
 
-enum ViewKind { Clock, Countdown, NowPlaying, Agenda, NextUp, Home }
+enum ViewKind { Clock, Countdown, NowPlaying, Agenda, NextUp, Home, Forecast, Alert }
+
+// Forecast (1.2): one column of the hourly strip or the 5-day row. Low and RainPct are for days only.
+sealed record ForecastCell(string Label, int Code, bool Day, string Temp, string Low = null, int RainPct = 0)
+{
+    public string Key => string.Join("\u0002", Label, Code, Day, Temp, Low, RainPct);
+}
+
+enum FactTone { Muted, Accent, Faint }
+
+// Everything the Forecast view draws, worked out ahead (so drawing is plain and the checks can read it).
+sealed class ForecastData
+{
+    public string Temp, Desc;                          // "45°", "Partly cloudy"
+    public int Code;
+    public bool Day = true;
+    public List<(string Text, FactTone Tone)> Facts = new(); // feels like, rain soon, air, UV, sunset (four at most)
+    public List<ForecastCell> Hours = new(), Days = new();
+    public string Status;                              // the title row's right side: an alert, or the city
+    public AlertLevel? StatusLevel;                    // set when Status is an alert
+
+    public string Key => string.Join("\u0003", Temp, Desc, Code, Day, string.Join("\u0002", Facts.Select(f => f.Text + f.Tone)),
+        string.Join("\u0002", Hours.Select(h => h.Key)), string.Join("\u0002", Days.Select(d => d.Key)), Status, StatusLevel);
+}
 
 // Home: one line of the right-hand list. Target says where a click goes (weather, agenda, nowplaying,
 // or countdown:<name>). Alert draws the label in the accent colour (an event on now, overdue tasks).
@@ -307,11 +343,13 @@ sealed class ViewModel
     public bool CanAdd;          // Agenda: Todoist is connected, so "+" adds a task
     public string JoinUrl, MapsUrl; // Next up: the meeting link / directions for the event
     public List<HomeLine> Lines;    // Home: weather, next event, tasks, music, the nearest countdown
+    public ForecastData Forecast;   // Forecast (1.2)
+    public AlertLevel Level;        // Alert (1.2): warning or watch (Detail = the event, Footer = when, Note = what's happening)
 
     // Everything except the digits and the song's progress: when this changes the static layer is redrawn.
     public string StaticKey => string.Join("|", Kind, Title, Labels == null ? "" : string.Join(",", Labels), Suffix, Big, Footer, Values?.Length ?? 0, Media?.StaticKey,
         Rows == null ? "" : string.Join("\u0003", Rows.Select(r => r.Key)), Detail, Note, Card, CanAdd, JoinUrl, MapsUrl,
-        Lines == null ? "" : string.Join("\u0003", Lines.Select(l => l.Key)));
+        Lines == null ? "" : string.Join("\u0003", Lines.Select(l => l.Key)), Forecast?.Key, Level);
 
     // A change here crossfades, like switching views: a new song or its cover arriving.
     // A countdown reaching zero ("OUT NOW") also transitions, rising into place.
@@ -324,21 +362,29 @@ static class Views
 
     // The first view (Home or the clock) always leads; the rest follow the order chosen in Settings.
     // briefing: the morning briefing is up (it takes the first view's place until it ends).
-    public static List<ViewModel> Build(Settings s, DateTime nowLocal, WeatherNow weather, NowPlayingInfo media, AgendaData agenda = null, AgendaUi ui = null, bool briefing = false)
+    // alerts: the weather watches and warnings in effect (1.2); a watch or warning gets its own view, second.
+    public static List<ViewModel> Build(Settings s, DateTime nowLocal, WeatherNow weather, NowPlayingInfo media, AgendaData agenda = null, AgendaUi ui = null,
+                                        bool briefing = false, List<WeatherAlert> alerts = null)
     {
         bool home = s.FirstView == "home";
         List<AgendaItem> merged = Merged(s, agenda);
+        alerts = s.Weather.Enabled && s.Weather.Alerts ? alerts : null;
         var list = new List<ViewModel>
         {
-            briefing ? Briefing(s, nowLocal, weather, agenda, merged, ui)
-            : home ? Home(s, nowLocal, weather, media, agenda, merged, ui) : Clock(s, nowLocal, weather),
+            briefing ? Briefing(s, nowLocal, weather, agenda, merged, ui, alerts)
+            : home ? Home(s, nowLocal, weather, media, agenda, merged, ui, alerts) : Clock(s, nowLocal, weather),
         };
+        ViewModel alert = Alert(alerts, nowLocal);
+        if (alert != null) list.Add(alert);
         foreach (string part in s.ViewOrder)
         {
             switch (part)
             {
                 case "clock" when home && s.ShowClockView:
                     list.Add(Clock(s, nowLocal, weather));
+                    break;
+                case "forecast" when s.Weather.Enabled && s.Weather.ForecastView && weather != null && weather.Days.Count > 0:
+                    list.Add(Forecast(s, nowLocal, weather, alerts));
                     break;
                 case "nextup" when merged != null && s.Agenda.NextUp:
                     AgendaItem next = Agenda.NextUp(merged, nowLocal, s.Agenda.NextUpMinutes, s.Agenda.NextUpHoldMinutes);
@@ -370,7 +416,8 @@ static class Views
 
     // Home: the time and date on the left; on the right, one line each for the weather, what's next, the
     // tasks due, the music and the nearest countdown (only the ones that have something to say).
-    public static ViewModel Home(Settings s, DateTime now, WeatherNow weather, NowPlayingInfo media, AgendaData agenda, List<AgendaItem> merged, AgendaUi ui = null)
+    public static ViewModel Home(Settings s, DateTime now, WeatherNow weather, NowPlayingInfo media, AgendaData agenda, List<AgendaItem> merged, AgendaUi ui = null,
+                                 List<WeatherAlert> alerts = null)
     {
         var vm = new ViewModel
         {
@@ -383,12 +430,17 @@ static class Views
         };
         if (s.Weather.Enabled && weather != null)
         {
-            // shorter than the clock's line: "41°  Partly cloudy  ·  52° / 33°"
-            string desc = WeatherService.Describe(weather.Code).ToLowerInvariant();
-            desc = desc.Length > 0 ? char.ToUpperInvariant(desc[0]) + desc[1..] : desc;
-            string Deg(double v) => Math.Round(v).ToString(CultureInfo.InvariantCulture) + "°";
-            vm.Lines.Add(new HomeLine("WEATHER", Deg(weather.Temp) + "  " + desc + "  ·  " + Deg(weather.High) + " / " + Deg(weather.Low), "weather"));
+            // shorter than the clock's line: "41°  Partly cloudy  ·  52° / 33°", or with rain on the way
+            // "41°  ·  Rain in about 20 min" (the label turns to the accent colour)
+            string desc = Weather.Nice(weather.Code);
+            string rain = s.Weather.RainSoon ? Weather.RainSoon(weather, now.ToUniversalTime()) : null;
+            vm.Lines.Add(rain != null
+                ? new HomeLine("WEATHER", Weather.Deg(weather.Temp) + "  ·  " + rain, "weather", true)
+                : new HomeLine("WEATHER", Weather.Deg(weather.Temp) + "  " + desc + "  ·  " + Weather.Deg(weather.High) + " / " + Weather.Deg(weather.Low), "weather"));
         }
+        // a watch or warning: "Winter Storm Watch  ·  until Sun 11 AM"
+        WeatherAlert top = alerts?.FirstOrDefault(a => a.Level >= AlertLevel.Watch);
+        if (top != null) vm.Lines.Add(new HomeLine("ALERT", top.Event + "  ·  " + Alerts.Until(top, now), "alert", true));
 
         if (merged != null)
         {
@@ -429,16 +481,19 @@ static class Views
 
     // The morning briefing: Home's layout (the time on the left) with the whole day on the right: the weather
     // with today's high and low, how many events and the first one, the tasks due, the nearest countdown.
-    public static ViewModel Briefing(Settings s, DateTime now, WeatherNow weather, AgendaData agenda, List<AgendaItem> merged, AgendaUi ui = null)
+    public static ViewModel Briefing(Settings s, DateTime now, WeatherNow weather, AgendaData agenda, List<AgendaItem> merged, AgendaUi ui = null,
+                                     List<WeatherAlert> alerts = null)
     {
-        ViewModel vm = Home(s, now, weather, null, agenda, merged, ui);
+        ViewModel vm = Home(s, now, weather, null, agenda, merged, ui, alerts);
         vm.Id = "briefing";
         vm.Title = "GOOD MORNING";
         vm.Claim = true;
         var lines = new List<HomeLine>();
         HomeLine w = vm.Lines.FirstOrDefault(l => l.Target == "weather");
         if (w != null)
-            lines.Add(weather != null && weather.RainPct >= 30 ? w with { Text = w.Text + "  ·  rain " + weather.RainPct + "%" } : w);
+            lines.Add(weather != null && weather.RainPct >= 30 && !w.Alert ? w with { Text = w.Text + "  ·  rain " + weather.RainPct + "%" } : w);
+        HomeLine alert = vm.Lines.FirstOrDefault(l => l.Target == "alert");
+        if (alert != null) lines.Add(alert);
         if (merged != null && agenda != null && agenda.CalendarOn)
         {
             DateTime today = now.Date, tomorrow = today.AddDays(1);
@@ -455,6 +510,54 @@ static class Views
         if (count != null) lines.Add(count);
         vm.Lines = lines;
         return vm;
+    }
+
+    // Forecast (1.2): on the left, now (icon, temperature, what it's like, feels like, rain soon, air, UV, the next
+    // sunrise or sunset); on the right, the next 12 hours and five days. The title row names the city, or an alert.
+    public static ViewModel Forecast(Settings s, DateTime now, WeatherNow w, List<WeatherAlert> alerts = null)
+    {
+        var f = new ForecastData { Temp = Weather.Deg(w.Temp), Desc = Weather.Nice(w.Code), Code = w.Code, Day = w.IsDay };
+        f.Facts.Add(("Feels like " + Weather.Deg(w.Feels), FactTone.Muted));
+        string soon = s.Weather.RainSoon ? Weather.RainSoon(w, now.ToUniversalTime()) : null;
+        if (soon != null) f.Facts.Add((soon, FactTone.Accent));
+        if (w.Aqi >= 0) f.Facts.Add(("AIR " + w.Aqi + "  ·  " + Weather.AqiText(w.Aqi), FactTone.Faint));
+        double uv = Weather.UvNow(w, now);
+        bool showUv = w.IsDay && uv >= 0.5;
+        string sun = Weather.SunLine(w, now);
+        if (showUv && f.Facts.Count + (sun != null ? 2 : 1) <= 4) f.Facts.Add(("UV " + Math.Round(uv).ToString(CultureInfo.InvariantCulture) + "  ·  " + Weather.UvText(uv), FactTone.Faint));
+        if (sun != null) f.Facts.Add((sun, FactTone.Faint));
+
+        foreach (HourForecast h in w.Hours.Where(h => h.Time > now).OrderBy(h => h.Time).Take(12))
+            f.Hours.Add(new ForecastCell(Weather.HourLabel(h.Time, s.Use24HourClock), h.Code, h.Day, Weather.Deg(h.Temp)));
+        foreach (DayForecast d in w.Days.Where(d => d.Date >= now.Date).OrderBy(d => d.Date).Take(5))
+            f.Days.Add(new ForecastCell(d.Date == now.Date ? "TODAY" : d.Date.ToString("ddd", En).ToUpperInvariant(), d.Code, true,
+                                        Weather.Deg(d.High), Weather.Deg(d.Low), d.RainPct));
+
+        WeatherAlert top = alerts?.FirstOrDefault();
+        if (top != null) { f.Status = top.Event.ToUpperInvariant(); f.StatusLevel = top.Level; }
+        else f.Status = (s.Weather.Place ?? "").ToUpperInvariant();
+        return new ViewModel { Id = "forecast", Kind = ViewKind.Forecast, Title = "FORECAST", Forecast = f };
+    }
+
+    // A weather watch or warning (1.2), as its own view: what, until when, what's happening. A warning nobody has
+    // seen yet claims the screen (Claim) until "Got it" or a switch away; watches just sit in the rotation.
+    public static ViewModel Alert(List<WeatherAlert> alerts, DateTime now)
+    {
+        List<WeatherAlert> shown = alerts?.Where(a => a.Level >= AlertLevel.Watch).ToList();
+        if (shown == null || shown.Count == 0) return null;
+        WeatherAlert top = shown[0];
+        int more = shown.Count - 1;
+        return new ViewModel
+        {
+            Id = "alert",
+            Kind = ViewKind.Alert,
+            Level = top.Level,
+            Title = top.Level == AlertLevel.Warning ? (top.Category.Equals("Met", StringComparison.OrdinalIgnoreCase) ? "WEATHER WARNING" : "WARNING") : "WEATHER WATCH",
+            Detail = top.Event,
+            Footer = Alerts.When(top, now) + (more > 0 ? "  ·  +" + more + (more == 1 ? " more alert" : " more alerts") : ""),
+            Note = Alerts.Summary(top),
+            Claim = shown.Any(a => a.Level == AlertLevel.Warning && !a.Acknowledged),
+        };
     }
 
     // "3 days", "5 h 20 min", "12 min"
@@ -672,7 +775,7 @@ static class Views
     }
 }
 
-// The smart rules: any countdown from its final hour until 10 minutes after zero (so a launch is never
+// The smart rules: a weather warning nobody has seen yet first (1.2), then any countdown from its final hour until 10 minutes after zero (so a launch is never
 // missed behind music), then Next up (an event starting within 15 minutes), then the morning briefing, then Now
 // Playing while music plays (and a few minutes after a pause), then a pinned countdown, then any countdown
 // in its final 24 hours (or showing its "done" text), otherwise the clock. The agenda is a click away.
@@ -682,6 +785,8 @@ static class Smart
 
     public static int Pick(List<ViewModel> views)
     {
+        for (int i = 0; i < views.Count; i++)
+            if (views[i].Kind == ViewKind.Alert && views[i].Claim) return i; // a new weather warning comes before anything else
         for (int i = 0; i < views.Count; i++)
             if (views[i].Kind == ViewKind.Countdown && views[i].HoursLeft > -HoldDoneHours && views[i].HoursLeft <= FinalHours) return i;
         for (int i = 0; i < views.Count; i++)
@@ -695,118 +800,5 @@ static class Smart
         for (int i = 0; i < views.Count; i++)
             if (views[i].Kind == ViewKind.Countdown && views[i].HoursLeft <= 24) return i;
         return 0;
-    }
-}
-
-// ------------------------------------------------------------------ weather (Open-Meteo, no account)
-
-sealed class WeatherNow
-{
-    public double Temp, High, Low;
-    public int Code, RainPct;
-    public DateTime FetchedUtc;
-}
-
-sealed class WeatherService
-{
-    static readonly HttpClient Http = CreateClient();
-    volatile WeatherNow latest;
-    DateTime nextFetchUtc = DateTime.MinValue;
-    volatile bool fetching;
-
-    static HttpClient CreateClient()
-    {
-        var c = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-        c.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
-        return c;
-    }
-
-    // Generic on purpose: no name, no e-mail, nothing that identifies whoever runs it.
-    public const string UserAgent = "CarsGlance/1.0 (+https://github.com/CarCar08/cars-glance)";
-
-    string lastPlace;
-
-    // After sleep, a time-zone change or a new city: fetch on the next tick instead of waiting.
-    public void Force() => nextFetchUtc = DateTime.MinValue;
-
-    // Shown only while reasonably fresh.
-    public WeatherNow Latest
-    {
-        get
-        {
-            WeatherNow w = latest;
-            return w != null && (DateTime.UtcNow - w.FetchedUtc).TotalHours < 2 ? w : null;
-        }
-    }
-
-    public void Tick(WeatherSetting ws)
-    {
-        if (!ws.Enabled || !ws.HasLocation) { latest = null; return; }
-        string place = ws.Latitude + "," + ws.Longitude + "," + ws.Fahrenheit;
-        if (place != lastPlace) { lastPlace = place; latest = null; nextFetchUtc = DateTime.MinValue; }
-        if (fetching || DateTime.UtcNow < nextFetchUtc) return;
-        fetching = true;
-        nextFetchUtc = DateTime.UtcNow.AddMinutes(15);
-        Task.Run(async () =>
-        {
-            try { latest = await Fetch(ws); }
-            catch (Exception ex)
-            {
-                Log.Write("weather: " + ex.Message);
-                nextFetchUtc = DateTime.UtcNow.AddMinutes(2);
-            }
-            finally { fetching = false; }
-        });
-    }
-
-    static async Task<WeatherNow> Fetch(WeatherSetting ws)
-    {
-        string url = string.Format(CultureInfo.InvariantCulture,
-            "https://api.open-meteo.com/v1/forecast?latitude={0:F2}&longitude={1:F2}" +
-            "&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
-            "&temperature_unit={2}&timezone=auto&forecast_days=1",
-            ws.Latitude.Value, ws.Longitude.Value, ws.Fahrenheit ? "fahrenheit" : "celsius");
-        using var doc = JsonDocument.Parse(await Http.GetStringAsync(url));
-        JsonElement cur = doc.RootElement.GetProperty("current");
-        JsonElement daily = doc.RootElement.GetProperty("daily");
-        JsonElement rain = daily.GetProperty("precipitation_probability_max")[0];
-        return new WeatherNow
-        {
-            Temp = cur.GetProperty("temperature_2m").GetDouble(),
-            Code = cur.GetProperty("weather_code").GetInt32(),
-            High = daily.GetProperty("temperature_2m_max")[0].GetDouble(),
-            Low = daily.GetProperty("temperature_2m_min")[0].GetDouble(),
-            RainPct = rain.ValueKind == JsonValueKind.Number ? rain.GetInt32() : 0,
-            FetchedUtc = DateTime.UtcNow,
-        };
-    }
-
-    public static string Describe(int code) => code switch
-    {
-        0 => "CLEAR",
-        1 => "MOSTLY CLEAR",
-        2 => "PARTLY CLOUDY",
-        3 => "CLOUDY",
-        45 or 48 => "FOG",
-        >= 51 and <= 57 => "DRIZZLE",
-        61 => "LIGHT RAIN",
-        63 => "RAIN",
-        65 => "HEAVY RAIN",
-        66 or 67 => "FREEZING RAIN",
-        >= 71 and <= 77 => "SNOW",
-        >= 80 and <= 82 => "SHOWERS",
-        85 or 86 => "SNOW SHOWERS",
-        >= 95 => "THUNDERSTORMS",
-        _ => "",
-    };
-
-    public static string Line(WeatherNow w)
-    {
-        string desc = Describe(w.Code);
-        string temp = Math.Round(w.Temp).ToString(CultureInfo.InvariantCulture) + "°";
-        string now = desc.Length > 0 ? temp + "  " + desc : temp;
-        return now + "   ·   H " + Math.Round(w.High).ToString(CultureInfo.InvariantCulture) + "°  L " +
-               Math.Round(w.Low).ToString(CultureInfo.InvariantCulture) + "°   ·   " +
-               w.RainPct.ToString(CultureInfo.InvariantCulture) + "% RAIN";
     }
 }

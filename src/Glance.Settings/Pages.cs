@@ -250,6 +250,7 @@ sealed class Pages
         {
             ["nextup"] = ("Next up", "Takes over a few minutes before an event (Calendar & tasks)"),
             ["agenda"] = ("Agenda", "Today's events and tasks (Calendar & tasks)"),
+            ["forecast"] = ("Forecast", "The next hours and days (Weather)"),
             ["nowplaying"] = ("Now Playing", "While music plays (Music)"),
             ["countdowns"] = ("Countdowns", "One view each (Countdowns)"),
             ["clock"] = ("Big clock", "With Home first, when turned on above"),
@@ -281,7 +282,7 @@ sealed class Pages
         }
         Fill();
         p.Children.Add(Panel(list));
-        p.Children.Add(Note("Home (or the big clock) always comes first. Glance still jumps to what matters by itself: a countdown's last hour, Next up, then the music."));
+        p.Children.Add(Note("Home (or the big clock) always comes first. Glance still jumps to what matters by itself: a new weather warning, a countdown's last hour, Next up, then the music."));
         return p;
     }
 
@@ -289,11 +290,28 @@ sealed class Pages
 
     UIElement Weather()
     {
-        StackPanel p = Page("Weather", "From Open-Meteo: free, no account. Only your city's position (rounded to about a kilometre) is sent.");
-        p.Children.Add(Card(SymbolRegular.WeatherPartlyCloudyDay24, "Show the weather", "Under the clock and on Home.", Toggle(s.Weather.Enabled, v => s.Weather.Enabled = v)));
+        StackPanel p = Page("Weather", "From Open-Meteo, and in the US the National Weather Service for alerts: free, no account. " +
+            "Only your city's position (rounded to about a kilometre) is sent.");
+        p.Children.Add(Card(SymbolRegular.WeatherPartlyCloudyDay24, "Show the weather", "On Home, under the big clock, and in the Forecast view.", Toggle(s.Weather.Enabled, v => s.Weather.Enabled = v)));
         p.Children.Add(Card(SymbolRegular.Temperature24, "Units", null, Choice(new[] { ("Fahrenheit (°F)", true), ("Celsius (°C)", false) }, s.Weather.Fahrenheit, v => s.Weather.Fahrenheit = v)));
         p.Children.Add(Section("City"));
         p.Children.Add(CitySearch());
+
+        p.Children.Add(Section("Forecast"));
+        p.Children.Add(Card(SymbolRegular.WeatherRainShowersDay24, "Forecast view", "The next 12 hours and 5 days, with what it's like now, air quality, UV and the next sunrise or sunset. " +
+            "Click the weather on Home to open it.", Toggle(s.Weather.ForecastView, v => s.Weather.ForecastView = v)));
+        p.Children.Add(Card(SymbolRegular.Umbrella24, "Rain and snow on the way", "\"Rain in about 20 min\" on Home and in the Forecast, while it's dry and the next two hours bring some.",
+            Toggle(s.Weather.RainSoon, v => s.Weather.RainSoon = v)));
+        p.Children.Add(Card(SymbolRegular.LeafTwo24, "Air quality", "The US air quality index, from Open-Meteo's air quality service (your city's position is sent there too).",
+            Toggle(s.Weather.AirQuality, v => s.Weather.AirQuality = v)));
+
+        p.Children.Add(Section("Severe weather alerts (United States)"));
+        p.Children.Add(Card(SymbolRegular.Warning24, "Watches and warnings", "From the National Weather Service, for your city's position. A new warning takes over the panel until you click " +
+            "Got it or switch views; watches show on Home and as their own view.", Toggle(s.Weather.Alerts, v => s.Weather.Alerts = v)));
+        p.Children.Add(Card(SymbolRegular.Alert24, "Notify me about warnings", "Follows the choice in Reminders. Extreme warnings (like a tornado warning) come through even during games.",
+            Toggle(s.Weather.AlertNotify, v => s.Weather.AlertNotify = v)));
+        if (s.Weather.HasLocation && !Alerts.Covers(s.Weather.Latitude.Value, s.Weather.Longitude.Value))
+            p.Children.Add(Note("Your city is outside the United States, so there are no alerts there yet.", 13, new Thickness(2, 4, 0, 0)));
         return p;
     }
 
@@ -939,7 +957,7 @@ sealed class Pages
         b.AppendLine("Widget running: " + (WidgetRunning() ? "yes" : "no"));
         foreach (DisplayInfo d in DisplayInfo.All()) b.AppendLine("Display: " + d.Label);
         b.AppendLine($"First view: {s.FirstView}; clock view: {s.ShowClockView}; order: {string.Join(",", s.ViewOrder)}");
-        b.AppendLine($"Weather: {(s.Weather.Enabled ? "on" : "off")}, city set: {s.Weather.HasLocation}, °F: {s.Weather.Fahrenheit}");
+        b.AppendLine($"Weather: {(s.Weather.Enabled ? "on" : "off")}, city set: {s.Weather.HasLocation}, °F: {s.Weather.Fahrenheit}, forecast view: {s.Weather.ForecastView}, rain soon: {s.Weather.RainSoon}, air: {s.Weather.AirQuality}, alerts: {s.Weather.Alerts} (notify: {s.Weather.AlertNotify})");
         b.AppendLine($"Agenda: {(s.Agenda.Enabled ? "on" : "off")}, Spark: {s.Agenda.Calendar} (installed: {FindSpark() != null}), Todoist: {s.Agenda.Todoist} (connected: {Cred.Exists(Product.CredentialPrefix + "Todoist")}), next up: {s.Agenda.NextUp} {s.Agenda.NextUpMinutes}/{s.Agenda.NextUpHoldMinutes}");
         b.AppendLine($"Calendars: iCloud {s.Agenda.ICloud} (connected: {Cred.Exists(Product.CredentialPrefix + "iCloud")}, hidden: {s.Agenda.HiddenCalendars.Count}), links: {s.Agenda.Feeds.Count} ({s.Agenda.Feeds.Count(f => f.Enabled)} on), fold overdue: {s.Agenda.FoldOverdue}, tomorrow from: {s.Agenda.TomorrowFromHour}");
         b.AppendLine($"Notifications: {s.Notifications.When}, events {s.Notifications.EventMinutes} min before, tasks: {s.Notifications.Tasks}, quiet in games: {s.Notifications.QuietInGames}; briefing: {s.Briefing.Enabled} ({s.Briefing.Minutes} min, notify: {s.Briefing.Notify})");

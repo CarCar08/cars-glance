@@ -26,6 +26,22 @@ sealed class GlanceState
 {
     public string LastBriefing { get; set; } = "";
     public Dictionary<string, DateTime> Notified { get; set; } = new();
+    // 1.2: weather alerts by WeatherAlert.Keys ("event|id"), with when each ends (UTC): the ones seen ("Got it", or a
+    // switch away: they no longer take over the screen) and the warnings a notification went out for.
+    public Dictionary<string, DateTime> AlertsSeen { get; set; } = new();
+    public Dictionary<string, DateTime> AlertsNotified { get; set; } = new();
+
+    public static bool Has(Dictionary<string, DateTime> book, WeatherAlert a) => a.Keys.Any(book.ContainsKey);
+
+    // Records the alert under all its keys; true when that added something (worth saving).
+    public static bool Mark(Dictionary<string, DateTime> book, WeatherAlert a)
+    {
+        bool added = false;
+        DateTime until = a.Until.ToUniversalTime();
+        foreach (string k in a.Keys)
+            if (!book.TryGetValue(k, out DateTime old) || old < until) { book[k] = until; added = true; }
+        return added;
+    }
 
     static string FilePath => Path.Combine(Paths.DataDir, "state.json");
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
@@ -37,7 +53,7 @@ sealed class GlanceState
             if (File.Exists(FilePath))
             {
                 GlanceState s = JsonSerializer.Deserialize<GlanceState>(File.ReadAllText(FilePath), Json);
-                if (s != null) { s.Notified ??= new(); s.LastBriefing ??= ""; return s; }
+                if (s != null) { s.Notified ??= new(); s.AlertsSeen ??= new(); s.AlertsNotified ??= new(); s.LastBriefing ??= ""; return s; }
             }
         }
         catch { }
@@ -59,6 +75,8 @@ sealed class GlanceState
     public void Prune(DateTime utcNow)
     {
         foreach (string k in Notified.Where(kv => (utcNow - kv.Value).TotalDays > 2).Select(kv => kv.Key).ToList()) Notified.Remove(k);
+        foreach (Dictionary<string, DateTime> book in new[] { AlertsSeen, AlertsNotified })
+            foreach (string k in book.Where(kv => (utcNow - kv.Value).TotalDays > 1).Select(kv => kv.Key).ToList()) book.Remove(k);
     }
 }
 
@@ -88,8 +106,17 @@ static class Reminders
     }
 
     // Whether a notification may show: "covered" needs Glance out of sight; games and videos can keep it quiet.
-    public static bool Allowed(NotificationSetting n, bool panelVisible, bool fullScreenInFront) =>
-        n != null && n.When != "off" && !(n.QuietInGames && fullScreenInFront) && (n.When == "always" || !panelVisible);
+    // urgent (an extreme weather warning, like a tornado warning) comes through even during games.
+    public static bool Allowed(NotificationSetting n, bool panelVisible, bool fullScreenInFront, bool urgent = false) =>
+        n != null && n.When != "off" && !(n.QuietInGames && fullScreenInFront && !urgent) && (n.When == "always" || !panelVisible);
+
+    // Held back only because a game or video is in front (a weather warning waits for it to end).
+    public static bool HeldByGame(NotificationSetting n, bool fullScreenInFront, bool urgent) =>
+        n != null && n.When != "off" && n.QuietInGames && fullScreenInFront && !urgent;
+
+    // A weather warning as a notification: "Tornado Warning" / "Until 4:45 PM · Tornado. Take cover now…"
+    public static (string Title, string Body) AlertText(WeatherAlert a, DateTime now) =>
+        (a.Event, Alerts.When(a, now) + "\n" + Alerts.Summary(a));
 
     // The notification's two lines for an event or a task.
     public static (string Title, string Body) Text(AgendaItem i, DateTime now)

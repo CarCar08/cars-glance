@@ -25,7 +25,7 @@ The last line writes `CarsGlance-Setup-0.9.0.exe`, `SHA256SUMS.txt` and `release
 
 ```
 CarsGlance.exe --selftest out.txt
-CarsGlance.exe --preview out.png --view clock|countdown|nowplaying|agenda|nextup [--sample] [--weather] [--at 2026-11-18T14:18:00] [--height 1440]
+CarsGlance.exe --preview out.png --view clock|countdown|nowplaying|agenda|nextup|forecast|alert [--sample] [--weather] [--at 2026-11-18T14:18:00] [--height 1440]
 CarsGlance.exe --preview out.png --view countdown --transition clock      (a strip of animation frames)
 CarsGlance-Setup.exe --install --silent --sandbox C:\temp\glance-sandbox     (installs into a folder, no registry)
 scripts\Test-Update.ps1 -OldSetup old.exe -NewSetup new.exe                  (update test in a sandbox)
