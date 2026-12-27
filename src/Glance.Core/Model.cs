@@ -135,7 +135,7 @@ sealed class Settings
     public int ManualViewMinutes { get; set; } = 5;
     public string FirstView { get; set; } = "home";      // the view shown when nothing else claims the screen: home or clock
     public bool ShowClockView { get; set; }              // with Home first: also keep the big clock as its own view
-    public List<string> ViewOrder { get; set; } = new() { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "timers", "clock" };
+    public List<string> ViewOrder { get; set; } = new() { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "timers", "markets", "portfolio", "clock" };
     public bool QuietOnBattery { get; set; } = true;     // on battery saver: no animations
     public bool CheckForUpdates { get; set; } = true;
     public AppearanceSetting Appearance { get; set; } = new();
@@ -146,10 +146,12 @@ sealed class Settings
     public NotificationSetting Notifications { get; set; } = new();
     public BriefingSetting Briefing { get; set; } = new();
     public TimersSetting Timers { get; set; } = new();   // 1.3: timers, focus sessions, alarms
+    public MarketsSetting Markets { get; set; } = new(); // 1.4: watchlist, price lines, the Coinbase view
+    public bool PrivacyBlur { get; set; }                // names and amounts stay off the panel
     public List<CountdownSetting> Countdowns { get; set; } = new();
 
     public static string FilePath => Paths.SettingsFile;
-    public static readonly string[] DefaultOrder = { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "timers", "clock" };
+    public static readonly string[] DefaultOrder = { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "timers", "markets", "portfolio", "clock" };
 
     static readonly JsonSerializerOptions Json = new()
     {
@@ -178,6 +180,8 @@ sealed class Settings
         s.Briefing.Minutes = Math.Clamp(s.Briefing.Minutes, 1, 60);
         s.Timers ??= new TimersSetting();
         s.Timers.Clean();
+        s.Markets ??= new MarketsSetting();
+        s.Markets.Clean();
         s.Countdowns ??= new List<CountdownSetting>();
         foreach (CountdownSetting c in s.Countdowns)
         {
@@ -203,8 +207,8 @@ sealed class Settings
         {
             if (order.Contains(v)) continue;
             // a view added in an update joins its neighbour (1.2's forecast after the agenda, 1.3's timers after the
-            // countdowns); anything else missing goes last
-            int after = order.IndexOf(v == "forecast" ? "agenda" : v == "timers" ? "countdowns" : "");
+            // countdowns, 1.4's markets after the timers); anything else missing goes last
+            int after = order.IndexOf(v switch { "forecast" => "agenda", "timers" => "countdowns", "markets" => "timers", "portfolio" => "markets", _ => "" });
             if (after >= 0) order.Insert(after + 1, v);
             else order.Add(v);
         }
@@ -283,7 +287,7 @@ struct Remaining
 
 // ------------------------------------------------------------------ views
 
-enum ViewKind { Clock, Countdown, NowPlaying, Agenda, NextUp, Home, Forecast, Alert, Timers }
+enum ViewKind { Clock, Countdown, NowPlaying, Agenda, NextUp, Home, Forecast, Alert, Timers, Markets, Portfolio }
 
 // Forecast (1.2): one column of the hourly strip or the 5-day row. Low and RainPct are for days only.
 sealed record ForecastCell(string Label, int Code, bool Day, string Temp, string Low = null, int RainPct = 0)
@@ -359,11 +363,18 @@ sealed class ViewModel
     public int Others;
     public float Progress;
 
+    // Markets and Coinbase (1.4); built by MarketViews in Markets.cs. Trend: the total's change (-1, 0, 1).
+    public List<MarketRow> Market;
+    public List<HoldingRow> Holdings;
+    public int Trend;
+    public string LinkUrl;
+
     // Everything except the digits and the song's progress: when this changes the static layer is redrawn.
     public string StaticKey => string.Join("|", Kind, Title, Labels == null ? "" : string.Join(",", Labels), Suffix, Big, Footer, Values?.Length ?? 0, Media?.StaticKey,
         Rows == null ? "" : string.Join("\u0003", Rows.Select(r => r.Key)), Detail, Note, Card, CanAdd, JoinUrl, MapsUrl,
         Lines == null ? "" : string.Join("\u0003", Lines.Select(l => l.Key)), Forecast?.Key, Level,
-        Buttons == null ? "" : string.Join("\u0003", Buttons.Select(b => b.Key)), CanSet, Paused);
+        Buttons == null ? "" : string.Join("\u0003", Buttons.Select(b => b.Key)), CanSet, Paused,
+        Market == null ? "" : string.Join("\u0003", Market.Select(m => m.Key)), Holdings == null ? "" : string.Join("\u0003", Holdings.Select(h => h.Key)), Trend);
 
     // A change here crossfades, like switching views: a new song or its cover arriving.
     // A countdown reaching zero ("OUT NOW") also transitions, rising into place.
@@ -378,15 +389,16 @@ static class Views
     // briefing: the morning briefing is up (it takes the first view's place until it ends).
     // alerts: the weather watches and warnings in effect (1.2); a watch or warning gets its own view, second.
     public static List<ViewModel> Build(Settings s, DateTime nowLocal, WeatherNow weather, NowPlayingInfo media, AgendaData agenda = null, AgendaUi ui = null,
-                                        bool briefing = false, List<WeatherAlert> alerts = null, TimerBook timers = null)
+                                        bool briefing = false, List<WeatherAlert> alerts = null, TimerBook timers = null, MarketsNow markets = null)
     {
         bool home = s.FirstView == "home";
         List<AgendaItem> merged = Merged(s, agenda);
+        if (s.PrivacyBlur) merged = Privacy.Items(merged);
         alerts = s.Weather.Enabled && s.Weather.Alerts ? alerts : null;
         var list = new List<ViewModel>
         {
             briefing ? Briefing(s, nowLocal, weather, agenda, merged, ui, alerts)
-            : home ? Home(s, nowLocal, weather, media, agenda, merged, ui, alerts, timers) : Clock(s, nowLocal, weather),
+            : home ? Home(s, nowLocal, weather, media, agenda, merged, ui, alerts, timers, markets?.Recent) : Clock(s, nowLocal, weather),
         };
         ViewModel alert = Alert(alerts, nowLocal);
         if (alert != null) list.Add(alert);
@@ -426,17 +438,24 @@ static class Views
                 case "timers" when s.Timers.Enabled && timers != null:
                     list.Add(TimerViews.View(s, timers, nowLocal));
                     break;
+                case "markets" when s.Markets.Enabled && markets != null:
+                    list.Add(MarketViews.Markets(s.Markets, markets, nowLocal));
+                    break;
+                case "portfolio" when s.Markets.Portfolio && markets is { Connected: true }:
+                    list.Add(MarketViews.Portfolio(s.Markets, markets, nowLocal, s.PrivacyBlur));
+                    break;
             }
         }
         if (list.Any(v => v.Kind == ViewKind.Timers))
             foreach (ViewModel v in list.Where(v => v.Kind is ViewKind.Home or ViewKind.Clock)) v.TimerLink = true;
+        if (s.PrivacyBlur) Privacy.Blur(list);
         return list;
     }
 
     // Home: the time and date on the left; on the right, one line each for the weather, what's next, the
     // tasks due, the music and the nearest countdown (only the ones that have something to say).
     public static ViewModel Home(Settings s, DateTime now, WeatherNow weather, NowPlayingInfo media, AgendaData agenda, List<AgendaItem> merged, AgendaUi ui = null,
-                                 List<WeatherAlert> alerts = null, TimerBook timers = null)
+                                 List<WeatherAlert> alerts = null, TimerBook timers = null, IReadOnlyList<PriceHit> prices = null)
     {
         var vm = new ViewModel
         {
@@ -460,6 +479,9 @@ static class Views
         // a watch or warning: "Winter Storm Watch  ·  until Sun 11 AM"
         WeatherAlert top = alerts?.FirstOrDefault(a => a.Level >= AlertLevel.Watch);
         if (top != null) vm.Lines.Add(new HomeLine("ALERT", top.Event + "  ·  " + Alerts.Until(top, now), "alert", true));
+        // a price that just passed one of your lines, for half an hour
+        PriceHit hit = prices?.LastOrDefault(p => now.ToUniversalTime() - p.AtUtc < TimeSpan.FromMinutes(30));
+        if (hit != null) vm.Lines.Add(new HomeLine("PRICE", hit.Title, "markets", true));
         HomeLine timer = TimerViews.Line(s, timers, now); // what's running, or an alarm coming up
         if (timer != null) vm.Lines.Add(timer);
 
@@ -491,7 +513,7 @@ static class Views
             vm.Lines.Add(new HomeLine(media.Playing ? "PLAYING" : "PAUSED", string.IsNullOrWhiteSpace(media.Artist) ? media.Title : media.Title + "  —  " + media.Artist, "nowplaying"));
 
         CountdownSetting soon = s.Countdowns.Where(c => c.Valid && c.AtLocal > now).OrderBy(c => c.AtLocal).FirstOrDefault();
-        if (soon != null) vm.Lines.Add(new HomeLine("COUNTDOWN", soon.Name + "  ·  " + Until(soon.AtLocal, now), "countdown:" + soon.Name));
+        if (soon != null) vm.Lines.Add(new HomeLine("COUNTDOWN", (s.PrivacyBlur ? "Countdown" : soon.Name) + "  ·  " + Until(soon.AtLocal, now), "countdown:" + soon.Name));
         if (vm.Lines.Count > 5) vm.Lines.RemoveRange(5, vm.Lines.Count - 5);
         return vm;
     }

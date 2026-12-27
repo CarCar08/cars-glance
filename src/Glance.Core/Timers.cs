@@ -496,7 +496,7 @@ static class TimerViews
         DateTime utc = now.ToUniversalTime();
         var vm = new ViewModel { Id = "timers", Kind = ViewKind.Timers, CanAdd = true, Buttons = new List<TimerButton>() };
         TimerItem t = b.Shown(utc);
-        if (t == null) return Idle(vm, ts, b, now);
+        if (t == null) return Idle(vm, ts, b, now, s.PrivacyBlur);
         vm.TimerId = t.Id;
 
         if (t.Ringing)
@@ -506,7 +506,7 @@ static class TimerViews
             vm.Fade = t.Id + "|done";
             vm.Title = Kind(t);
             vm.Big = t.Kind switch { TimerKind.Alarm => EndTime(t).ToUpperInvariant(), TimerKind.Focus => "FOCUS DONE", TimerKind.Break => "BREAK OVER", _ => "TIME'S UP" };
-            vm.Detail = t.Name;
+            vm.Detail = s.PrivacyBlur ? "" : t.Name;
             string foot = t.Kind == TimerKind.Alarm ? t.EndUtc.ToLocalTime().ToString("dddd, MMMM d", En).ToUpperInvariant() : "ENDED " + EndTime(t).ToUpperInvariant();
             int focus = b.FocusToday(now), more = b.Items.Count(i => i.Ringing) - 1;
             if (t.Kind == TimerKind.Focus && focus > 0) foot += "  ·  " + focus + (focus == 1 ? " SESSION TODAY" : " SESSIONS TODAY");
@@ -536,7 +536,7 @@ static class TimerViews
 
         double left = t.Left(utc);
         long total = (long)Math.Ceiling(left); // never 0:00 before it ends
-        vm.Title = t.Name.Length > 0 ? t.Name.ToUpperInvariant() : Kind(t);
+        vm.Title = t.Name.Length > 0 && !s.PrivacyBlur ? t.Name.ToUpperInvariant() : Kind(t);
         vm.Values = total >= 3600
             ? new[] { (total / 3600).ToString("00"), (total % 3600 / 60).ToString("00"), (total % 60).ToString("00") }
             : new[] { (total / 60).ToString("00"), (total % 60).ToString("00") };
@@ -554,13 +554,13 @@ static class TimerViews
         if (others.Count > 0)
         {
             TimerItem o = others[0];
-            vm.Footer += "  ·  ALSO " + (o.Name.Length > 0 ? o.Name.ToUpperInvariant() : Kind(o)) + (o.Paused ? ", PAUSED" : ", " + EndTime(o).ToUpperInvariant()) +
+            vm.Footer += "  ·  ALSO " + (o.Name.Length > 0 && !s.PrivacyBlur ? o.Name.ToUpperInvariant() : Kind(o)) + (o.Paused ? ", PAUSED" : ", " + EndTime(o).ToUpperInvariant()) +
                          (others.Count > 1 ? "  ·  +" + (others.Count - 1) : "");
         }
         return vm;
     }
 
-    static ViewModel Idle(ViewModel vm, TimersSetting ts, TimerBook b, DateTime now)
+    static ViewModel Idle(ViewModel vm, TimersSetting ts, TimerBook b, DateTime now, bool blur)
     {
         long set = (long)Math.Round(b.SetSeconds);
         vm.Fade = "idle";
@@ -573,7 +573,7 @@ static class TimerViews
         if (ts.LongFocusMinutes != ts.FocusMinutes) vm.Buttons.Add(new(TimerAct.LongFocus, "FOCUS " + ts.LongFocusMinutes));
         int focus = b.FocusToday(now);
         if (b.NextAlarm(ts, now) is { } next && next.At - now < TimeSpan.FromDays(7))
-            vm.Footer = "ALARM " + AlarmClock.When(next.At, now).ToUpperInvariant() + (next.Name.Length > 0 ? "  ·  " + next.Name.ToUpperInvariant() : "");
+            vm.Footer = "ALARM " + AlarmClock.When(next.At, now).ToUpperInvariant() + (next.Name.Length > 0 && !blur ? "  ·  " + next.Name.ToUpperInvariant() : "");
         else if (focus > 0) vm.Footer = focus + (focus == 1 ? " FOCUS SESSION TODAY" : " FOCUS SESSIONS TODAY");
         else vm.Footer = "SCROLL OVER THE NUMBERS TO SET THEM";
         return vm;
@@ -587,12 +587,12 @@ static class TimerViews
         TimerItem t = b.Shown(now.ToUniversalTime());
         if (t != null)
         {
-            string name = t.Name.Length > 0 ? t.Name + "  ·  " : "";
+            string name = t.Name.Length > 0 && !s.PrivacyBlur ? t.Name + "  ·  " : "";
             string text = t.Ringing ? name + (t.Kind == TimerKind.Alarm ? EndTime(t) : "Ended " + EndTime(t)) : t.Paused ? name + "Paused, " + TimerText.Span(t.Left(now.ToUniversalTime())) + " left" : name + (name.Length > 0 ? "ends " : "Ends ") + EndTime(t);
             return new HomeLine(Kind(t), text, "timers", t.Ringing);
         }
         if (b.NextAlarm(s.Timers, now) is { } next && next.At - now <= TimeSpan.FromHours(2))
-            return new HomeLine("ALARM", AlarmClock.When(next.At, now) + (next.Name.Length > 0 ? "  ·  " + next.Name : ""), "timers");
+            return new HomeLine("ALARM", AlarmClock.When(next.At, now) + (next.Name.Length > 0 && !s.PrivacyBlur ? "  ·  " + next.Name : ""), "timers");
         return null;
     }
 

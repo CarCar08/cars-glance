@@ -21,6 +21,7 @@ enum HitKind
     Forecast, AlertOpen,                         // Forecast (1.2): the forecast in the browser; the alert in the title row
     AlertGotIt, AlertDetails,                    // Alert (1.2)
     TimerButton, TimerDigits, TimerAdd, TimerNext, // Timers (1.3): a pill (Index), a number to set (Index), "+", the other timers
+    MarketRow, PortfolioOpen,                    // Markets (1.4): a price (Index); the Coinbase total
 }
 
 readonly record struct Hit(HitKind Kind, Rectangle Rect, int Index = -1)
@@ -30,7 +31,7 @@ readonly record struct Hit(HitKind Kind, Rectangle Rect, int Index = -1)
     // Lines of text that get the soft hover plate. Buttons draw their own hover; big areas (a countdown's digits,
     // the album cover) only change the cursor: a plate that size looked like a grey slab on a dark wallpaper (1.0.1).
     public bool Plate => Kind is HitKind.Weather or HitKind.Date or HitKind.TaskOpen or HitKind.EventOpen or HitKind.More
-        or HitKind.NextDirections or HitKind.HomeLine or HitKind.AlertOpen or HitKind.TimerNext;
+        or HitKind.NextDirections or HitKind.HomeLine or HitKind.AlertOpen or HitKind.TimerNext or HitKind.MarketRow;
 }
 
 static class Open

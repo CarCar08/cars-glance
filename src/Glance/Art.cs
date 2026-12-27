@@ -693,6 +693,14 @@ sealed partial class PanelArt : IDisposable
         {
             DrawTimers(g, vm);
         }
+        else if (vm.Kind == ViewKind.Markets)
+        {
+            DrawMarkets(g, vm);
+        }
+        else if (vm.Kind == ViewKind.Portfolio)
+        {
+            DrawPortfolio(g, vm);
+        }
         else if (vm.Kind == ViewKind.Clock)
         {
             DigitRow row = RowFor(vm);
@@ -1047,6 +1055,10 @@ sealed partial class PanelArt : IDisposable
                 break;
             case ViewKind.Timers:
                 TimerHits(g, vm, list);
+                break;
+            case ViewKind.Markets:
+            case ViewKind.Portfolio:
+                MarketHits(vm, list);
                 break;
             case ViewKind.Home:
                 for (int k = 0; vm.Lines != null && k < vm.Lines.Count; k++)

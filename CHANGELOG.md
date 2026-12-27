@@ -2,6 +2,24 @@
 
 Each section becomes the release notes on GitHub. Newest first.
 
+## 1.4.0 — Markets & Coinbase (2026-12-26)
+
+**A Markets view**
+- Up to 8 coins and stocks you pick: the price, today's change and a line of the last 24 hours. Click one to open its page.
+- Coin prices come from Coinbase with no account. Stocks need your own free [Finnhub](https://finnhub.io) key and show where the price sits in the day's range.
+- **Price lines:** set "above" or "below" for any of them and Glance tells you when it gets there, with a notification when windows cover it.
+
+**Your Coinbase portfolio, view only**
+- The total, the last 24 hours and your biggest holdings.
+- Connect it with an API key that can **only view**. Glance checks the key and refuses one that can trade or move money. It never buys, sells or sends anything.
+- **Amounts stay hidden until you point at the panel.**
+
+**Privacy blur**
+- Right-click › **Privacy blur**: names of events, tasks, countdowns and timers, your city and money amounts stay off the panel. For when someone else can see your screen.
+
+**Settings › Markets & Coinbase**
+- The Markets view is off until you turn it on there. Keys are kept in Windows Credential Manager.
+
 ## 1.3.0 — Timers & focus (2026-12-26)
 
 **A Timers view**

@@ -292,6 +292,7 @@ static class Credentials
 {
     public const string Target = "CarsGlance:Todoist";
     public const string LegacyTarget = "DesktopWidget:Todoist"; // before the rename (migrated once)
+    public const string CoinbaseTarget = "CarsGlance:Coinbase", StocksTarget = "CarsGlance:Finnhub"; // 1.4
     const int CRED_TYPE_GENERIC = 1, CRED_PERSIST_LOCAL_MACHINE = 2;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

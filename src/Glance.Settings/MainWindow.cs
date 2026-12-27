@@ -33,6 +33,7 @@ sealed class MainWindow : FluentWindow
         ("music", "Music", SymbolRegular.MusicNote224),
         ("countdowns", "Countdowns", SymbolRegular.CalendarClock24),
         ("timers", "Timers & alarms", SymbolRegular.Timer24),
+        ("markets", "Markets & Coinbase", SymbolRegular.DataTrending24),
         ("appearance", "Appearance", SymbolRegular.PaintBrush24),
         ("accessibility", "Accessibility", SymbolRegular.Accessibility24),
         ("updates", "Updates", SymbolRegular.ArrowSync24),

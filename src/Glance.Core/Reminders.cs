@@ -30,6 +30,7 @@ sealed class GlanceState
     // switch away: they no longer take over the screen) and the warnings a notification went out for.
     public Dictionary<string, DateTime> AlertsSeen { get; set; } = new();
     public Dictionary<string, DateTime> AlertsNotified { get; set; } = new();
+    public List<string> PriceLines { get; set; } = new(); // 1.4: price lines already told (PriceAlerts)
 
     public static bool Has(Dictionary<string, DateTime> book, WeatherAlert a) => a.Keys.Any(book.ContainsKey);
 
@@ -53,7 +54,7 @@ sealed class GlanceState
             if (File.Exists(FilePath))
             {
                 GlanceState s = JsonSerializer.Deserialize<GlanceState>(File.ReadAllText(FilePath), Json);
-                if (s != null) { s.Notified ??= new(); s.AlertsSeen ??= new(); s.AlertsNotified ??= new(); s.LastBriefing ??= ""; return s; }
+                if (s != null) { s.Notified ??= new(); s.AlertsSeen ??= new(); s.AlertsNotified ??= new(); s.PriceLines ??= new(); s.LastBriefing ??= ""; return s; }
             }
         }
         catch { }

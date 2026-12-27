@@ -20,6 +20,7 @@ Glance lives **on the desktop layer**: above your wallpaper, under every window,
 | ![Forecast](docs/images/forecast.png) | **Forecast.** The next 12 hours and 5 days, with air quality, UV and the next sunrise or sunset. It says when rain is about 20 minutes away, and in the US a severe-weather warning takes over the panel and sends a notification. |
 | ![Next up](docs/images/next-up.png) | **Next up.** 15 minutes before a timed event the panel counts down to it, then shows "NOW · STARTED" for a few minutes. |
 | ![Countdown](docs/images/countdown.png) | **Countdowns.** Pin the launch, trip or deadline you're waiting for. In its final hour it takes over, whatever else is on. |
+| ![Markets](docs/images/markets.png) | **Markets & Coinbase.** Coins and stocks you pick, with the last 24 hours drawn beside each and a notification when a price reaches your line. Your Coinbase portfolio with a view-only key; amounts stay hidden until you point at it. |
 | ![Timers](docs/images/timers.png) | **Timers & focus.** Scroll to set a timer or type one ("10 min tea", "7:30 pm call home"), run 25 or 50 minute focus sessions with their breaks, and set repeating alarms. When one ends it takes over, chimes and sends a notification with Stop and Snooze. |
 
 **Use it, don't just look at it.** Tick off tasks (with Undo), open an event for directions or its meeting link, add a task in plain words, jump around a song, scroll over the cover for the player's volume. Right-click for everything else.
@@ -50,6 +51,7 @@ Everything is in the Settings window: Start menu › **C.A.R.S. Glance Settings*
 - **Reminders**: Windows notifications before events and for timed tasks, sent while windows cover Glance, never over a full-screen game. A short morning briefing shows your day the first time you sit down.
 - **Music**: any player, or only the ones you list.
 - **Countdowns**: add, edit, pin and remove them.
+- **Markets & Coinbase**: turn the Markets view on, choose symbols and price lines, and connect a view-only Coinbase key (a key that can trade or move money is refused) or your Finnhub key for stocks.
 - **Timers & alarms**: focus and break lengths, the chime and its volume, ringing during games, and repeating alarms.
 - **Appearance & accessibility**: accent colour, glass, size, position, displays, reduce motion, high contrast.
 
@@ -57,13 +59,12 @@ Everything is in the Settings window: Start menu › **C.A.R.S. Glance Settings*
 
 | Version | What's coming |
 |---|---|
-| 1.4 | A markets watchlist and a view-only Coinbase portfolio |
 | 1.5 | A peek hotkey and settings that follow you between PCs |
 | 1.6 | Code signing, winget, and Glance in the Windows Widgets board |
 
 ## Privacy
 
-Glance has no account, no telemetry and no ads. It talks only to the services you turn on: Open-Meteo and, in the US, the National Weather Service (your city's coordinates), Todoist and iCloud (with your own token or app password, stored in Windows Credential Manager), the calendar links you add, and GitHub (to check for updates). Details: [docs/privacy.md](docs/privacy.md).
+Glance has no account, no telemetry and no ads. It talks only to the services you turn on: Open-Meteo and, in the US, the National Weather Service (your city's coordinates), Todoist and iCloud (with your own token or app password, stored in Windows Credential Manager), Coinbase and Finnhub (only if you use Markets; view-only), the calendar links you add, and GitHub (to check for updates). Details: [docs/privacy.md](docs/privacy.md).
 
 ## Building it yourself
 

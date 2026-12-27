@@ -142,6 +142,7 @@ sealed partial class WidgetContext : ApplicationContext
                     weatherAlerts.Force();
                     foreach (Overlay o in overlays) o.MarkStale();
                 }
+                if (force) markets.Force();
                 weather.Tick(settings.Weather);
                 weatherAlerts.Tick(settings.Weather);
                 media.Tick(settings.NowPlaying, gameMode);
@@ -152,6 +153,7 @@ sealed partial class WidgetContext : ApplicationContext
                 CheckReminders(DateTime.Now);
                 CheckWeatherAlerts(DateTime.Now);
                 CheckTimers();
+                CheckMarkets();
                 bool checkRequested = checkNow.WaitOne(0);
                 if (settings.CheckForUpdates || checkRequested) updates.Tick(gameMode, checkRequested);
             }
@@ -167,7 +169,7 @@ sealed partial class WidgetContext : ApplicationContext
             AgendaData agenda = AgendaNow();
             ForgetFinishedTasks();
             bool briefing = settings.Briefing.Enabled && DateTime.UtcNow < briefingUntilUtc;
-            views = Views.Build(settings, nowLocal, weather.Latest, media.Current, agenda, agendaUi, briefing, AlertsNow(), timers);
+            views = Views.Build(settings, nowLocal, weather.Latest, media.Current, agenda, agendaUi, briefing, AlertsNow(), timers, MarketsSnapshot());
             // a new weather warning takes the screen at once, even over a view chosen a minute ago
             bool claim = views.Any(v => v.Kind == ViewKind.Alert && v.Claim);
             if (claim && !alertClaimed) { manualId = null; held = false; }
@@ -399,12 +401,17 @@ sealed partial class WidgetContext : ApplicationContext
             case HitKind.TimerDigits:
             case HitKind.TimerAdd: ShowTimerBox(); break;
             case HitKind.TimerNext: timers.SelectNext(DateTime.UtcNow); break;
+            case HitKind.MarketRow:
+                if (vm.Market != null && e.Index >= 0 && e.Index < vm.Market.Count) Open.Url(vm.Market[e.Index].Url);
+                break;
+            case HitKind.PortfolioOpen: Open.Url(vm.LinkUrl); break;
 
             case HitKind.HomeLine:
                 string target = vm.Lines != null && e.Index >= 0 && e.Index < vm.Lines.Count ? vm.Lines[e.Index].Target : null;
                 if (target == "weather") { if (ShowForecast()) return; break; }
                 if (target == "alert") { ShowView("alert"); return; }
                 if (target == "timers") { ShowKind(ViewKind.Timers); return; }
+                if (target == "markets") { ShowKind(ViewKind.Markets); return; }
                 if (target == "agenda") { ShowKind(ViewKind.Agenda); return; }
                 if (target == "nowplaying") { ShowKind(ViewKind.NowPlaying); return; }
                 if (target != null && target.StartsWith("countdown:"))
@@ -644,6 +651,10 @@ sealed partial class WidgetContext : ApplicationContext
             case ViewKind.Timers:
                 TimerMenu((text, a) => Item(text, a), vm);
                 break;
+            case ViewKind.Markets:
+            case ViewKind.Portfolio:
+                MarketsMenu((text, a) => Item(text, a), vm);
+                break;
             case ViewKind.Clock:
             case ViewKind.Home:
                 if (settings.Timers.Enabled) TimerMenu((text, a) => Item(text, a), vm);
@@ -664,8 +675,10 @@ sealed partial class WidgetContext : ApplicationContext
             calendar.Tick(settings.Agenda, true);
             feeds.Tick(settings.Agenda, true);
             todoist.Tick(settings.Agenda, true);
+            markets.Force();
             foreach (Overlay o in overlays) o.MarkStale();
         });
+        Item("Privacy blur", TogglePrivacyBlur, check: settings.PrivacyBlur);
         items.Add(new ToolStripSeparator());
         Item("Settings…", () => OpenSettings());
         UpdateService.ReadyUpdate ready = updates.Ready;
@@ -788,6 +801,9 @@ sealed class Overlay : IDisposable
 
     /// <summary>Redraw everything on the next frame (after sleep or a clock change).</summary>
     public void MarkStale() => stale = true;
+
+    /// <summary>The pointer is over this screen's panel (amounts may show).</summary>
+    public bool Hovered => hover;
 
     /// <summary>"Hide for an hour": the panel goes away until the next frame after that.</summary>
     public void Hide()

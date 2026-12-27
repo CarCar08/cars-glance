@@ -10,6 +10,8 @@
 //   CarsGlance.exe --connect-todoist        the window where you paste your own Todoist API token
 //   CarsGlance.exe --connect-icloud         the window for your Apple ID and an app-specific password (iCloud calendars)
 //   CarsGlance.exe --disconnect-icloud      forget the iCloud sign-in (Settings > Calendar & tasks)
+//   CarsGlance.exe --connect-coinbase       the window for a view-only Coinbase key (--disconnect-coinbase forgets it)
+//   CarsGlance.exe --connect-finnhub        the window for your Finnhub key, for stock prices (--disconnect-finnhub)
 //   CarsGlance.exe --test-notification      show a sample Windows notification (Settings > Notifications)
 //   CarsGlance.exe --migrate-legacy <dir>   one-time: bring settings, calendar cache and the Todoist sign-in over from Desktop Widget
 //   CarsGlance.exe --selftest <file>        check the time, view, settings and layout logic
@@ -61,6 +63,14 @@ static class Program
             case "--preview": return Preview.Run(args);
             case "--connect-todoist": return ConnectTodoistForm.Run();
             case "--connect-icloud": return ConnectICloudForm.Run();
+            case "--connect-coinbase": return ConnectMarketsForm.Run(stocks: false);
+            case "--connect-finnhub": return ConnectMarketsForm.Run(stocks: true);
+            case "--disconnect-coinbase":
+            case "--disconnect-finnhub":
+                Credentials.Delete(mode == "--disconnect-coinbase" ? Credentials.CoinbaseTarget : Credentials.StocksTarget);
+                Log.Write(mode[2..] + " (from Settings)");
+                ConnectTodoistForm.SignalWidget();
+                return 0;
             case "--disconnect-icloud":
                 Credentials.Delete(ICloud.Target);
                 try { File.Delete(FeedService.ICloudListFile); } catch { }
@@ -426,7 +436,7 @@ static partial class SelfTest
         Settings odd = Settings.Parse("{ \"appearance\": { \"size\": 500, \"glass\": -3, \"position\": \"middle\", \"accent\": \"nope\" }, \"viewOrder\": [ \"agenda\", \"bogus\" ], \"firstView\": \"x\" }");
         Check("odd settings are made safe (size, glass, position, accent, order, first view)",
             odd.Appearance.Size == 160 && odd.Appearance.Glass == 0 && odd.Appearance.Position == "center" && odd.Appearance.AccentColor.R == 61 && odd.Appearance.AccentColor.B == 255 &&
-            odd.ViewOrder.SequenceEqual(new[] { "agenda", "forecast", "nextup", "nowplaying", "countdowns", "timers", "clock" }) && odd.FirstView == "home");
+            odd.ViewOrder.SequenceEqual(new[] { "agenda", "forecast", "nextup", "nowplaying", "countdowns", "timers", "markets", "portfolio", "clock" }) && odd.FirstView == "home");
         Check("countdown distance reads simply", Views.Until(new DateTime(2026, 11, 20, 12, 0, 0), new DateTime(2026, 11, 18, 12, 0, 0)) == "2 days" &&
             Views.Until(new DateTime(2026, 11, 18, 17, 20, 0), new DateTime(2026, 11, 18, 12, 0, 0)) == "5 h 20 min");
         Settings round = Settings.Parse(s.ToJson());
@@ -497,6 +507,7 @@ static partial class SelfTest
         CalendarChecks(Check);
         WeatherChecks(Check);
         TimerChecks(Check);
+        MarketsChecks(Check);
         return results;
     }
 
@@ -547,7 +558,7 @@ static partial class SelfTest
         Check("Home: rain on the way replaces the rest of the line, in the accent colour", wl.Text == "41°  ·  Rain in about 40 min" && wl.Alert);
         Settings old = Settings.Parse("{ \"viewOrder\": [ \"nextup\", \"agenda\", \"nowplaying\", \"countdowns\", \"clock\" ] }");
         Check("an order saved before 1.2 gets the forecast right after the agenda",
-            old.ViewOrder.SequenceEqual(new[] { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "timers", "clock" }));
+            old.ViewOrder.SequenceEqual(new[] { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "timers", "markets", "portfolio", "clock" }));
         Settings defaults = Settings.Parse(File.ReadAllText(Paths.DefaultSettingsFile));
         Check("public defaults for 1.2: forecast, rain soon, air quality and alerts on",
             defaults.Weather.ForecastView && defaults.Weather.RainSoon && defaults.Weather.AirQuality && defaults.Weather.Alerts && defaults.Weather.AlertNotify);
@@ -842,6 +853,40 @@ static class AgendaProbe
 
 static class Preview
 {
+    static MarketsNow DemoMarkets(DateTime utc, bool reveal)
+    {
+        static double[] Walk(int seed, double end, double pct)
+        {
+            var r = new Random(seed);
+            var v = new double[97];
+            double start = end / (1 + pct / 100), wobble = 0;
+            for (int i = 0; i < v.Length; i++)
+            {
+                wobble = wobble * 0.86 + (r.NextDouble() - 0.5) * end * 0.006;
+                v[i] = start + (end - start) * i / (v.Length - 1) + (i == v.Length - 1 ? 0 : wobble);
+            }
+            return v;
+        }
+        Quote Coin(string symbol, string name, double price, double pct, int seed) =>
+            new(symbol, false, name, price, pct) { Spark = Walk(seed, price, pct), AtUtc = utc };
+        Quote Stock(string symbol, double price, double pct, double low, double high) =>
+            new(symbol, true, null, price, pct) { Low = low, High = high, AtUtc = utc };
+        var quotes = new Dictionary<string, Quote>
+        {
+            ["crypto:BTC"] = Coin("BTC", "Bitcoin", 49330.12, 1.10, 3), ["crypto:ETH"] = Coin("ETH", "Ethereum", 1579.48, 1.44, 8),
+            ["crypto:SOL"] = Coin("SOL", "Solana", 98.12, -0.82, 5), ["crypto:DOGE"] = Coin("DOGE", "Dogecoin", 0.0871, -2.35, 11),
+            ["stock:AAPL"] = Stock("AAPL", 231.40, 0.35, 229.10, 232.80), ["stock:NVDA"] = Stock("NVDA", 142.66, -1.20, 141.90, 146.30),
+            ["stock:MSFT"] = Stock("MSFT", 438.05, 0.62, 433.20, 439.00), ["stock:VOO"] = Stock("VOO", 561.77, 0.04, 558.00, 563.40),
+        };
+        var portfolio = new PortfolioData
+        {
+            Total = 12480.55, AtUtc = utc,
+            Holdings = new() { new("BTC", 7120.40, false), new("ETH", 3050.10, false), new("USD", 1500, true), new("SOL", 620.05, false), new("DOGE", 190, false) },
+        };
+        CoinbaseKey.ApplyChanges(portfolio, quotes.Values.Where(q => !q.Stock));
+        return new MarketsNow(quotes, portfolio, true, Reveal: reveal);
+    }
+
     // Previews and README screenshots: a generic city and a made-up countdown, nothing personal.
     const string SampleSettings = "{ \"weather\": { \"place\": \"Kansas City\", \"latitude\": 39.10, \"longitude\": -94.58 }, " +
         "\"countdowns\": [ { \"name\": \"Summer trip\", \"at\": \"2027-06-01T08:00\", \"pinned\": true, \"doneText\": \"BON VOYAGE\" } ] }";
@@ -929,6 +974,18 @@ static class Preview
             }
         }
 
+        // --view markets (--many: eight symbols) or portfolio (--reveal shows the made-up amounts); --blur
+        MarketsNow markets = null;
+        if (view is "markets" or "portfolio" || Array.IndexOf(args, "--markets") >= 0)
+        {
+            settings.Markets.Enabled = true;
+            if (Array.IndexOf(args, "--many") >= 0)
+                settings.Markets.Watch = new() { new() { Symbol = "BTC" }, new() { Symbol = "ETH" }, new() { Symbol = "SOL" }, new() { Symbol = "DOGE" },
+                                                 new() { Symbol = "AAPL", Kind = "stock" }, new() { Symbol = "NVDA", Kind = "stock" }, new() { Symbol = "MSFT", Kind = "stock" }, new() { Symbol = "VOO", Kind = "stock" } };
+            markets = DemoMarkets(at.ToUniversalTime(), Array.IndexOf(args, "--reveal") >= 0);
+        }
+        if (Array.IndexOf(args, "--blur") >= 0) settings.PrivacyBlur = true;
+
         if (view == "clock") settings.FirstView = "clock";
         NowPlayingInfo media = null;
         if (view == "nowplaying" || Array.IndexOf(args, "--music") >= 0)
@@ -960,7 +1017,7 @@ static class Preview
         if (agenda != null && Array.IndexOf(args, "--ticked") >= 0 && agenda.Tasks?.Count > 0) ui.Completing[agenda.Tasks[0].Id] = DateTime.UtcNow.AddSeconds(5);
         if (agenda != null && Array.IndexOf(args, "--card") >= 0 && agenda.Events?.Count > 0) ui.CardId = agenda.Events[0].Id;
         if (Array.IndexOf(args, "--show-overdue") >= 0) ui.ShowOverdue = true;
-        List<ViewModel> views = Views.Build(settings, at, weather, media, agenda, ui, briefing: view == "briefing", alerts: alerts, timers: book);
+        List<ViewModel> views = Views.Build(settings, at, weather, media, agenda, ui, briefing: view == "briefing", alerts: alerts, timers: book, markets: markets);
         int IndexOf(string name)
         {
             if (name == "tomorrow") return Math.Max(0, views.FindIndex(v => v.Id == "tomorrow"));
@@ -968,7 +1025,8 @@ static class Preview
             {
                 "nowplaying" => ViewKind.NowPlaying, "countdown" or "done" => ViewKind.Countdown,
                 "agenda" => ViewKind.Agenda, "nextup" => ViewKind.NextUp, "home" or "briefing" => ViewKind.Home,
-                "forecast" => ViewKind.Forecast, "alert" => ViewKind.Alert, "timers" => ViewKind.Timers, _ => ViewKind.Clock,
+                "forecast" => ViewKind.Forecast, "alert" => ViewKind.Alert, "timers" => ViewKind.Timers,
+                "markets" => ViewKind.Markets, "portfolio" => ViewKind.Portfolio, _ => ViewKind.Clock,
             };
             return Math.Max(0, views.FindIndex(v => v.Kind == k));
         }
