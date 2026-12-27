@@ -9,12 +9,12 @@ using System.Text;
 
 namespace Glance;
 
-enum InputKind { Next, Previous, Dot, Hover, Media, Update, Act, Menu, Volume }
+enum InputKind { Next, Previous, Dot, Hover, Media, Update, Act, Menu, Volume, Adjust }
 
 // Act: a click on a hit region (Hit says which, Index which row/button, Value a seek position, Item the row's id).
 readonly record struct WidgetInput(InputKind Kind, int Index = -1, HitKind Hit = HitKind.None, float Value = 0, string Item = null);
 
-sealed class WidgetContext : ApplicationContext
+sealed partial class WidgetContext : ApplicationContext
 {
     readonly EventWaitHandle quit;
     readonly System.Windows.Forms.Timer timer = new();
@@ -151,6 +151,7 @@ sealed class WidgetContext : ApplicationContext
                 CheckMorning(DateTime.Now);
                 CheckReminders(DateTime.Now);
                 CheckWeatherAlerts(DateTime.Now);
+                CheckTimers();
                 bool checkRequested = checkNow.WaitOne(0);
                 if (settings.CheckForUpdates || checkRequested) updates.Tick(gameMode, checkRequested);
             }
@@ -166,7 +167,7 @@ sealed class WidgetContext : ApplicationContext
             AgendaData agenda = AgendaNow();
             ForgetFinishedTasks();
             bool briefing = settings.Briefing.Enabled && DateTime.UtcNow < briefingUntilUtc;
-            views = Views.Build(settings, nowLocal, weather.Latest, media.Current, agenda, agendaUi, briefing, AlertsNow());
+            views = Views.Build(settings, nowLocal, weather.Latest, media.Current, agenda, agendaUi, briefing, AlertsNow(), timers);
             // a new weather warning takes the screen at once, even over a view chosen a minute ago
             bool claim = views.Any(v => v.Kind == ViewKind.Alert && v.Claim);
             if (claim && !alertClaimed) { manualId = null; held = false; }
@@ -341,6 +342,7 @@ sealed class WidgetContext : ApplicationContext
             case InputKind.Update: if (updates.Apply()) { ExitThread(); return; } break;
             case InputKind.Media: media.Command((MediaButton)e.Index); Hold(); break;
             case InputKind.Volume: ChangeVolume(e.Value); break;
+            case InputKind.Adjust: AdjustTimer(e.Index, (int)e.Value); break;
             case InputKind.Menu: SeenHint(); ShowMenu(e.Item); return; // the menu runs its own loop: no Tick here
             case InputKind.Act: Act(e); break;
         }
@@ -392,10 +394,17 @@ sealed class WidgetContext : ApplicationContext
 
             case HitKind.Countdown: OpenSettings("countdowns"); break;
 
+            case HitKind.Time: ShowKind(ViewKind.Timers); return;
+            case HitKind.TimerButton: TimerButton(vm, e.Index); return;
+            case HitKind.TimerDigits:
+            case HitKind.TimerAdd: ShowTimerBox(); break;
+            case HitKind.TimerNext: timers.SelectNext(DateTime.UtcNow); break;
+
             case HitKind.HomeLine:
                 string target = vm.Lines != null && e.Index >= 0 && e.Index < vm.Lines.Count ? vm.Lines[e.Index].Target : null;
                 if (target == "weather") { if (ShowForecast()) return; break; }
                 if (target == "alert") { ShowView("alert"); return; }
+                if (target == "timers") { ShowKind(ViewKind.Timers); return; }
                 if (target == "agenda") { ShowKind(ViewKind.Agenda); return; }
                 if (target == "nowplaying") { ShowKind(ViewKind.NowPlaying); return; }
                 if (target != null && target.StartsWith("countdown:"))
@@ -414,6 +423,7 @@ sealed class WidgetContext : ApplicationContext
         int n = views.Count;
         SeenHint();
         if (views[current].Kind == ViewKind.Alert) AcknowledgeAlerts(); // switching away from an alert means it was seen
+        if (views[current].Ringing) QuietTimers();
         briefingUntilUtc = DateTime.MinValue; // switching away ends the morning briefing
         if (n < 2) return;
         int next = ((current + dir) % n + n) % n;
@@ -431,6 +441,7 @@ sealed class WidgetContext : ApplicationContext
         if (n < 2) return;
         int next = Math.Clamp(index, 0, n - 1);
         if (next != current && views[current].Kind == ViewKind.Alert) AcknowledgeAlerts();
+        if (next != current && views[current].Ringing) QuietTimers();
         pendingDir = next >= current ? 1 : -1;
         manualId = views[next].Id;
         manualUntilUtc = DateTime.UtcNow.AddMinutes(settings.ManualViewMinutes);
@@ -630,8 +641,12 @@ sealed class WidgetContext : ApplicationContext
                 Item("Details", () => Open.Url(Alerts.DetailsUrl(settings.Weather)));
                 Item("Weather settings…", () => OpenSettings("weather"));
                 break;
+            case ViewKind.Timers:
+                TimerMenu((text, a) => Item(text, a), vm);
+                break;
             case ViewKind.Clock:
             case ViewKind.Home:
+                if (settings.Timers.Enabled) TimerMenu((text, a) => Item(text, a), vm);
                 if (settings.Weather.Enabled) Item("Forecast", () => ShowForecast());
                 if (vm.Id == "briefing") Item("Done with the briefing", () => briefingUntilUtc = DateTime.MinValue);
                 else if (settings.Briefing.Enabled) Item("Show the morning briefing", () => { StartBriefing(); briefingNotice = false; });
@@ -809,6 +824,9 @@ sealed class Overlay : IDisposable
 
     // 1.0: a click only does what's under the pointer (empty glass does nothing); the dots, the ‹ › edges and
     // the scroll wheel switch views; right-click opens the menu; scrolling over a song's cover changes its volume.
+    static long switchedByWheel = long.MinValue / 2; // shared by the screens
+    int wheelRest, shownBar = -1;
+
     void OnMouse(int msg, IntPtr wParam, IntPtr lParam)
     {
         int x = (short)(lParam.ToInt64() & 0xFFFF), y = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
@@ -853,8 +871,20 @@ sealed class Overlay : IDisposable
                 short delta = (short)((wParam.ToInt64() >> 16) & 0xFFFF);
                 // the wheel's lParam is in screen coordinates
                 Hit h = art.HitTest(f, x - px, y - py);
+                long tick = Environment.TickCount64;
                 if (h.Kind == HitKind.Cover) input(new WidgetInput(InputKind.Volume, -1, HitKind.Cover, delta / 120f));
-                else input(new WidgetInput(delta > 0 ? InputKind.Previous : InputKind.Next));
+                else if (h.Kind == HitKind.TimerDigits && tick - switchedByWheel > 1500)
+                {
+                    wheelRest += delta; // precision touchpads send small steps
+                    int notches = wheelRest / 120;
+                    wheelRest -= notches * 120;
+                    if (notches != 0) input(new WidgetInput(InputKind.Adjust, h.Index, h.Kind, notches));
+                }
+                else
+                {
+                    switchedByWheel = tick;
+                    input(new WidgetInput(delta > 0 ? InputKind.Previous : InputKind.Next));
+                }
                 break;
             }
         }
@@ -1064,6 +1094,10 @@ sealed class Overlay : IDisposable
             shownFill = -2;
             shownControls = null;
         }
+
+        // Timers: the bar under the digits redraws when a pixel of it changes
+        int bar = vm.Kind == ViewKind.Timers && vm.Values != null && !vm.CanSet ? art.TimerBarWidth(vm.Progress) : -1;
+        if (bar != shownBar) { shownBar = bar; if (bar >= 0) dirty = Union(dirty, art.TimerBarRect); }
 
         DigitRow active = art.RowFor(vm);
         for (int i = 0; i < 4; i++)

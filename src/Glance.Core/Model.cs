@@ -135,7 +135,7 @@ sealed class Settings
     public int ManualViewMinutes { get; set; } = 5;
     public string FirstView { get; set; } = "home";      // the view shown when nothing else claims the screen: home or clock
     public bool ShowClockView { get; set; }              // with Home first: also keep the big clock as its own view
-    public List<string> ViewOrder { get; set; } = new() { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "clock" };
+    public List<string> ViewOrder { get; set; } = new() { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "timers", "clock" };
     public bool QuietOnBattery { get; set; } = true;     // on battery saver: no animations
     public bool CheckForUpdates { get; set; } = true;
     public AppearanceSetting Appearance { get; set; } = new();
@@ -145,10 +145,11 @@ sealed class Settings
     public AgendaSetting Agenda { get; set; } = new();
     public NotificationSetting Notifications { get; set; } = new();
     public BriefingSetting Briefing { get; set; } = new();
+    public TimersSetting Timers { get; set; } = new();   // 1.3: timers, focus sessions, alarms
     public List<CountdownSetting> Countdowns { get; set; } = new();
 
     public static string FilePath => Paths.SettingsFile;
-    public static readonly string[] DefaultOrder = { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "clock" };
+    public static readonly string[] DefaultOrder = { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "timers", "clock" };
 
     static readonly JsonSerializerOptions Json = new()
     {
@@ -175,6 +176,8 @@ sealed class Settings
         s.Notifications.EventMinutes = Math.Clamp(s.Notifications.EventMinutes, 0, 120);
         s.Briefing ??= new BriefingSetting();
         s.Briefing.Minutes = Math.Clamp(s.Briefing.Minutes, 1, 60);
+        s.Timers ??= new TimersSetting();
+        s.Timers.Clean();
         s.Countdowns ??= new List<CountdownSetting>();
         foreach (CountdownSetting c in s.Countdowns)
         {
@@ -199,9 +202,10 @@ sealed class Settings
         foreach (string v in DefaultOrder)
         {
             if (order.Contains(v)) continue;
-            // a view added in an update (1.2's forecast) joins right after the agenda; anything else missing goes last
-            int agenda = order.IndexOf("agenda");
-            if (v == "forecast" && agenda >= 0) order.Insert(agenda + 1, v);
+            // a view added in an update joins its neighbour (1.2's forecast after the agenda, 1.3's timers after the
+            // countdowns); anything else missing goes last
+            int after = order.IndexOf(v == "forecast" ? "agenda" : v == "timers" ? "countdowns" : "");
+            if (after >= 0) order.Insert(after + 1, v);
             else order.Add(v);
         }
         s.ViewOrder = order;
@@ -279,7 +283,7 @@ struct Remaining
 
 // ------------------------------------------------------------------ views
 
-enum ViewKind { Clock, Countdown, NowPlaying, Agenda, NextUp, Home, Forecast, Alert }
+enum ViewKind { Clock, Countdown, NowPlaying, Agenda, NextUp, Home, Forecast, Alert, Timers }
 
 // Forecast (1.2): one column of the hourly strip or the 5-day row. Low and RainPct are for days only.
 sealed record ForecastCell(string Label, int Code, bool Day, string Temp, string Low = null, int RainPct = 0)
@@ -346,14 +350,24 @@ sealed class ViewModel
     public ForecastData Forecast;   // Forecast (1.2)
     public AlertLevel Level;        // Alert (1.2): warning or watch (Detail = the event, Footer = when, Note = what's happening)
 
+    // Timers (1.3); built by TimerViews in Timers.cs. CanSet = the time on the digits can be set; Progress = the
+    // share of the running timer still left (drawn live, so not part of StaticKey).
+    public List<TimerButton> Buttons;
+    public bool TimerLink;           // Home and the clock: clicking the time opens the Timers view
+    public string TimerId, Fade;
+    public bool Ringing, CanSet, Paused, Running, LastMinute;
+    public int Others;
+    public float Progress;
+
     // Everything except the digits and the song's progress: when this changes the static layer is redrawn.
     public string StaticKey => string.Join("|", Kind, Title, Labels == null ? "" : string.Join(",", Labels), Suffix, Big, Footer, Values?.Length ?? 0, Media?.StaticKey,
         Rows == null ? "" : string.Join("\u0003", Rows.Select(r => r.Key)), Detail, Note, Card, CanAdd, JoinUrl, MapsUrl,
-        Lines == null ? "" : string.Join("\u0003", Lines.Select(l => l.Key)), Forecast?.Key, Level);
+        Lines == null ? "" : string.Join("\u0003", Lines.Select(l => l.Key)), Forecast?.Key, Level,
+        Buttons == null ? "" : string.Join("\u0003", Buttons.Select(b => b.Key)), CanSet, Paused);
 
     // A change here crossfades, like switching views: a new song or its cover arriving.
     // A countdown reaching zero ("OUT NOW") also transitions, rising into place.
-    public string FadeKey => Media == null ? Id + (Big != null ? "|done" : "") : Id + "|" + Media.TrackKey + "|" + (Media.Art?.Version ?? 0);
+    public string FadeKey => Fade != null ? Id + "|" + Fade : Media == null ? Id + (Big != null ? "|done" : "") : Id + "|" + Media.TrackKey + "|" + (Media.Art?.Version ?? 0);
 }
 
 static class Views
@@ -364,7 +378,7 @@ static class Views
     // briefing: the morning briefing is up (it takes the first view's place until it ends).
     // alerts: the weather watches and warnings in effect (1.2); a watch or warning gets its own view, second.
     public static List<ViewModel> Build(Settings s, DateTime nowLocal, WeatherNow weather, NowPlayingInfo media, AgendaData agenda = null, AgendaUi ui = null,
-                                        bool briefing = false, List<WeatherAlert> alerts = null)
+                                        bool briefing = false, List<WeatherAlert> alerts = null, TimerBook timers = null)
     {
         bool home = s.FirstView == "home";
         List<AgendaItem> merged = Merged(s, agenda);
@@ -372,7 +386,7 @@ static class Views
         var list = new List<ViewModel>
         {
             briefing ? Briefing(s, nowLocal, weather, agenda, merged, ui, alerts)
-            : home ? Home(s, nowLocal, weather, media, agenda, merged, ui, alerts) : Clock(s, nowLocal, weather),
+            : home ? Home(s, nowLocal, weather, media, agenda, merged, ui, alerts, timers) : Clock(s, nowLocal, weather),
         };
         ViewModel alert = Alert(alerts, nowLocal);
         if (alert != null) list.Add(alert);
@@ -409,15 +423,20 @@ static class Views
                         if (vm != null) list.Add(vm);
                     }
                     break;
+                case "timers" when s.Timers.Enabled && timers != null:
+                    list.Add(TimerViews.View(s, timers, nowLocal));
+                    break;
             }
         }
+        if (list.Any(v => v.Kind == ViewKind.Timers))
+            foreach (ViewModel v in list.Where(v => v.Kind is ViewKind.Home or ViewKind.Clock)) v.TimerLink = true;
         return list;
     }
 
     // Home: the time and date on the left; on the right, one line each for the weather, what's next, the
     // tasks due, the music and the nearest countdown (only the ones that have something to say).
     public static ViewModel Home(Settings s, DateTime now, WeatherNow weather, NowPlayingInfo media, AgendaData agenda, List<AgendaItem> merged, AgendaUi ui = null,
-                                 List<WeatherAlert> alerts = null)
+                                 List<WeatherAlert> alerts = null, TimerBook timers = null)
     {
         var vm = new ViewModel
         {
@@ -441,6 +460,8 @@ static class Views
         // a watch or warning: "Winter Storm Watch  ·  until Sun 11 AM"
         WeatherAlert top = alerts?.FirstOrDefault(a => a.Level >= AlertLevel.Watch);
         if (top != null) vm.Lines.Add(new HomeLine("ALERT", top.Event + "  ·  " + Alerts.Until(top, now), "alert", true));
+        HomeLine timer = TimerViews.Line(s, timers, now); // what's running, or an alarm coming up
+        if (timer != null) vm.Lines.Add(timer);
 
         if (merged != null)
         {
@@ -788,13 +809,19 @@ static class Smart
         for (int i = 0; i < views.Count; i++)
             if (views[i].Kind == ViewKind.Alert && views[i].Claim) return i; // a new weather warning comes before anything else
         for (int i = 0; i < views.Count; i++)
+            if (views[i].Kind == ViewKind.Timers && views[i].Claim) return i; // a timer or alarm that's ringing
+        for (int i = 0; i < views.Count; i++)
             if (views[i].Kind == ViewKind.Countdown && views[i].HoursLeft > -HoldDoneHours && views[i].HoursLeft <= FinalHours) return i;
+        for (int i = 0; i < views.Count; i++)
+            if (views[i].Kind == ViewKind.Timers && views[i].LastMinute) return i;
         for (int i = 0; i < views.Count; i++)
             if (views[i].Kind == ViewKind.NextUp) return i;
         for (int i = 0; i < views.Count; i++)
             if (views[i].Id == "briefing") return i; // the morning briefing, for its few minutes
         for (int i = 0; i < views.Count; i++)
             if (views[i].Kind == ViewKind.NowPlaying && views[i].Claim) return i;
+        for (int i = 0; i < views.Count; i++)
+            if (views[i].Kind == ViewKind.Timers && views[i].Running) return i; // a running timer, when nothing else wants the screen
         for (int i = 0; i < views.Count; i++)
             if (views[i].Kind == ViewKind.Countdown && views[i].Pinned) return i;
         for (int i = 0; i < views.Count; i++)

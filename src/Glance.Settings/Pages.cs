@@ -22,7 +22,7 @@ using TextBox = Wpf.Ui.Controls.TextBox;
 
 namespace Glance.SettingsApp;
 
-sealed class Pages
+sealed partial class Pages
 {
     readonly Settings s;
     readonly Action changed;
@@ -47,6 +47,7 @@ sealed class Pages
         "reminders" => Reminders(),
         "music" => Music(),
         "countdowns" => Countdowns(),
+        "timers" => Timers(),
         "appearance" => Appearance(),
         "accessibility" => Accessibility(),
         "updates" => Updates(),
@@ -253,6 +254,7 @@ sealed class Pages
             ["forecast"] = ("Forecast", "The next hours and days (Weather)"),
             ["nowplaying"] = ("Now Playing", "While music plays (Music)"),
             ["countdowns"] = ("Countdowns", "One view each (Countdowns)"),
+            ["timers"] = ("Timers", "Timers, focus sessions and alarms (Timers & alarms)"),
             ["clock"] = ("Big clock", "With Home first, when turned on above"),
         };
         void Fill()
@@ -282,7 +284,7 @@ sealed class Pages
         }
         Fill();
         p.Children.Add(Panel(list));
-        p.Children.Add(Note("Home (or the big clock) always comes first. Glance still jumps to what matters by itself: a new weather warning, a countdown's last hour, Next up, then the music."));
+        p.Children.Add(Note("Home (or the big clock) always comes first. Glance still jumps to what matters by itself: a new weather warning, a ringing timer or alarm, a countdown's last hour, Next up, then the music."));
         return p;
     }
 
@@ -963,6 +965,7 @@ sealed class Pages
         b.AppendLine($"Notifications: {s.Notifications.When}, events {s.Notifications.EventMinutes} min before, tasks: {s.Notifications.Tasks}, quiet in games: {s.Notifications.QuietInGames}; briefing: {s.Briefing.Enabled} ({s.Briefing.Minutes} min, notify: {s.Briefing.Notify})");
         b.AppendLine($"Music: {(s.NowPlaying.Enabled ? "on" : "off")}, players listed: {s.NowPlaying.Apps.Count}");
         b.AppendLine($"Countdowns: {s.Countdowns.Count} ({s.Countdowns.Count(c => c.Pinned)} pinned)");
+        b.AppendLine($"Timers: {(s.Timers.Enabled ? "on" : "off")}, alarms: {s.Timers.Alarms.Count} ({s.Timers.Alarms.Count(a => a.On)} on), sound: {s.Timers.Sound} {s.Timers.Volume}%, ring {s.Timers.RingSeconds} s, in games: {s.Timers.RingInGames}, notify: {s.Timers.Notify}");
         b.AppendLine($"Look: size {s.Appearance.Size}%, glass {s.Appearance.Glass}%, position {s.Appearance.Position}, hidden displays {s.Appearance.HiddenDisplays.Count}, reduce motion {s.Accessibility.ReduceMotion}, high contrast {s.Accessibility.HighContrast}");
         b.AppendLine("Recent log:");
         try

@@ -76,6 +76,19 @@ namespace Glance.SetupApp
 
         public void RemoveArp() => Registry.CurrentUser.DeleteSubKeyTree(InstallLayout.ArpKey, throwOnMissingSubKey: false);
 
+        public void SetLinks(bool on, string exe)
+        {
+            const string key = @"Software\Classes\cars-glance";
+            if (!on) { Registry.CurrentUser.DeleteSubKeyTree(key, throwOnMissingSubKey: false); return; }
+            using (var root = Registry.CurrentUser.CreateSubKey(key, true)!)
+            {
+                root.SetValue("", "URL:" + Product.Name, RegistryValueKind.String);
+                root.SetValue("URL Protocol", "", RegistryValueKind.String);
+                using (var command = root.CreateSubKey(@"shell\open\command", true)!)
+                    command.SetValue("", "\"" + exe + "\" --uri \"%1\"", RegistryValueKind.String);
+            }
+        }
+
         public void CreateShortcut(string path, string target, string arguments, string workingDir, string description, string? appUserModelId)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);

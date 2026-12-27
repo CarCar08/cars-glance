@@ -31,10 +31,12 @@ namespace Glance;
 
 static class Program
 {
-    internal const string MutexName = "Local\\CarsGlance.Instance";
-    internal const string QuitEventName = "Local\\CarsGlance.Quit";
-    internal const string RefreshEventName = "Local\\CarsGlance.Refresh";
-    internal const string ShowEventName = "Local\\CarsGlance.Show";
+    // A test copy (GLANCE_DEV_INSTANCE=1, with its own GLANCE_DATA_DIR) runs beside the installed one.
+    static readonly string Dev = Environment.GetEnvironmentVariable("GLANCE_DEV_INSTANCE") == "1" ? ".Dev" : "";
+    internal static readonly string MutexName = "Local\\CarsGlance.Instance" + Dev;
+    internal static readonly string QuitEventName = "Local\\CarsGlance.Quit" + Dev;
+    internal static readonly string RefreshEventName = "Local\\CarsGlance.Refresh" + Dev;
+    internal static readonly string ShowEventName = "Local\\CarsGlance.Show" + Dev;
     internal static string AppDir => Paths.AppDir;
 
     [STAThread]
@@ -66,6 +68,7 @@ static class Program
                 ConnectTodoistForm.SignalWidget();
                 return 0;
             case "--test-notification": return Notify.Test();
+            case "--uri": return TimerCommands.Send(args.Length > 1 ? args[1] : "") ? 0 : 1; // a notification's button
             case "--agenda-probe": return AgendaProbe.Run(args.Length > 1 ? args[1] : Path.Combine(Path.GetTempPath(), "CarsGlance-agenda-probe.txt"));
             case "--migrate-legacy": return Legacy.Migrate(args.Length > 1 ? args[1] : null);
         }
@@ -118,7 +121,7 @@ static class Program
     }
 
     // The Settings window (CarsGlance.Settings.exe next to this one); page: general, views, weather, agenda, music,
-    // countdowns, appearance, accessibility, updates, about or welcome.
+    // countdowns, timers, appearance, accessibility, updates, about or welcome.
     internal static int OpenSettings(string page = null)
     {
         Settings.Load(); // creates settings.json from the defaults the first time
@@ -184,7 +187,7 @@ static class Legacy
 
 // ------------------------------------------------------------------ logic checks (no windows)
 
-static class SelfTest
+static partial class SelfTest
 {
     // --selftest: the same checks the xUnit project runs (tests\Glance.Tests), written to a file.
     public static int Run(string output)
@@ -423,7 +426,7 @@ static class SelfTest
         Settings odd = Settings.Parse("{ \"appearance\": { \"size\": 500, \"glass\": -3, \"position\": \"middle\", \"accent\": \"nope\" }, \"viewOrder\": [ \"agenda\", \"bogus\" ], \"firstView\": \"x\" }");
         Check("odd settings are made safe (size, glass, position, accent, order, first view)",
             odd.Appearance.Size == 160 && odd.Appearance.Glass == 0 && odd.Appearance.Position == "center" && odd.Appearance.AccentColor.R == 61 && odd.Appearance.AccentColor.B == 255 &&
-            odd.ViewOrder.SequenceEqual(new[] { "agenda", "forecast", "nextup", "nowplaying", "countdowns", "clock" }) && odd.FirstView == "home");
+            odd.ViewOrder.SequenceEqual(new[] { "agenda", "forecast", "nextup", "nowplaying", "countdowns", "timers", "clock" }) && odd.FirstView == "home");
         Check("countdown distance reads simply", Views.Until(new DateTime(2026, 11, 20, 12, 0, 0), new DateTime(2026, 11, 18, 12, 0, 0)) == "2 days" &&
             Views.Until(new DateTime(2026, 11, 18, 17, 20, 0), new DateTime(2026, 11, 18, 12, 0, 0)) == "5 h 20 min");
         Settings round = Settings.Parse(s.ToJson());
@@ -493,6 +496,7 @@ static class SelfTest
 
         CalendarChecks(Check);
         WeatherChecks(Check);
+        TimerChecks(Check);
         return results;
     }
 
@@ -543,7 +547,7 @@ static class SelfTest
         Check("Home: rain on the way replaces the rest of the line, in the accent colour", wl.Text == "41°  ·  Rain in about 40 min" && wl.Alert);
         Settings old = Settings.Parse("{ \"viewOrder\": [ \"nextup\", \"agenda\", \"nowplaying\", \"countdowns\", \"clock\" ] }");
         Check("an order saved before 1.2 gets the forecast right after the agenda",
-            old.ViewOrder.SequenceEqual(new[] { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "clock" }));
+            old.ViewOrder.SequenceEqual(new[] { "nextup", "agenda", "forecast", "nowplaying", "countdowns", "timers", "clock" }));
         Settings defaults = Settings.Parse(File.ReadAllText(Paths.DefaultSettingsFile));
         Check("public defaults for 1.2: forecast, rain soon, air quality and alerts on",
             defaults.Weather.ForecastView && defaults.Weather.RainSoon && defaults.Weather.AirQuality && defaults.Weather.Alerts && defaults.Weather.AlertNotify);
@@ -897,6 +901,34 @@ static class Preview
                 agenda = new AgendaData { Events = new List<AgendaItem> { Ev("Haircut", 33, 0, 45, "") }, CalendarUtc = DateTime.UtcNow };
         }
 
+        // --view timers with --timer idle (default), running, long, paused, focus, done, focus-done or alarm
+        TimerBook book = null;
+        string timerState = Arg("--timer", view == "timers" ? "idle" : null);
+        if (timerState != null)
+        {
+            book = new TimerBook { SetSeconds = 600 };
+            DateTime utc = at.ToUniversalTime();
+            var ts = settings.Timers;
+            switch (timerState)
+            {
+                case "running": book.Start(TimerKind.Timer, "Tea", 600, utc.AddSeconds(-372)); break;
+                case "long":
+                    TimerItem roast = book.Start(TimerKind.Timer, "Roast", 5400, utc.AddSeconds(-600));
+                    book.Start(TimerKind.Timer, "Eggs", 6000, utc);
+                    book.Selected = roast.Id;
+                    break;
+                case "paused": book.Pause(book.Start(TimerKind.Timer, "", 900, utc.AddSeconds(-200)), utc); break;
+                case "focus": book.StartFocus(ts, false, utc.AddSeconds(-605)); break;
+                case "done": book.Start(TimerKind.Timer, "Tea", 600, utc.AddSeconds(-601)); book.Update(ts, utc, utc); break;
+                case "focus-done": book.StartFocus(ts, false, utc.AddSeconds(-1501)); book.Update(ts, utc, utc); break;
+                case "alarm":
+                    TimerItem wake = book.Start(TimerKind.Alarm, "Wake up", 1, utc.AddSeconds(-1));
+                    wake.EndUtc = utc;
+                    book.Update(ts, utc, utc);
+                    break;
+            }
+        }
+
         if (view == "clock") settings.FirstView = "clock";
         NowPlayingInfo media = null;
         if (view == "nowplaying" || Array.IndexOf(args, "--music") >= 0)
@@ -928,7 +960,7 @@ static class Preview
         if (agenda != null && Array.IndexOf(args, "--ticked") >= 0 && agenda.Tasks?.Count > 0) ui.Completing[agenda.Tasks[0].Id] = DateTime.UtcNow.AddSeconds(5);
         if (agenda != null && Array.IndexOf(args, "--card") >= 0 && agenda.Events?.Count > 0) ui.CardId = agenda.Events[0].Id;
         if (Array.IndexOf(args, "--show-overdue") >= 0) ui.ShowOverdue = true;
-        List<ViewModel> views = Views.Build(settings, at, weather, media, agenda, ui, briefing: view == "briefing", alerts: alerts);
+        List<ViewModel> views = Views.Build(settings, at, weather, media, agenda, ui, briefing: view == "briefing", alerts: alerts, timers: book);
         int IndexOf(string name)
         {
             if (name == "tomorrow") return Math.Max(0, views.FindIndex(v => v.Id == "tomorrow"));
@@ -936,7 +968,7 @@ static class Preview
             {
                 "nowplaying" => ViewKind.NowPlaying, "countdown" or "done" => ViewKind.Countdown,
                 "agenda" => ViewKind.Agenda, "nextup" => ViewKind.NextUp, "home" or "briefing" => ViewKind.Home,
-                "forecast" => ViewKind.Forecast, "alert" => ViewKind.Alert, _ => ViewKind.Clock,
+                "forecast" => ViewKind.Forecast, "alert" => ViewKind.Alert, "timers" => ViewKind.Timers, _ => ViewKind.Clock,
             };
             return Math.Max(0, views.FindIndex(v => v.Kind == k));
         }
@@ -985,7 +1017,7 @@ static class Preview
             else if (Array.IndexOf(args, "--roll") >= 0 && vm.Values != null)
             {
                 // the digits ticking over from one second before --at to --at
-                List<ViewModel> before = Views.Build(settings, at.AddSeconds(-1), weather, media, agenda);
+                List<ViewModel> before = Views.Build(settings, at.AddSeconds(-1), weather, media, agenda, timers: book);
                 ViewModel pv = before.FirstOrDefault(v => v.Kind == vm.Kind) ?? vm;
                 foreach (float t in new[] { 0f, 0.15f, 0.3f, 0.45f, 0.6f, 0.8f, 1f })
                 {

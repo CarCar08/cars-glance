@@ -20,10 +20,11 @@ Glance lives **on the desktop layer**: above your wallpaper, under every window,
 | ![Forecast](docs/images/forecast.png) | **Forecast.** The next 12 hours and 5 days, with air quality, UV and the next sunrise or sunset. It says when rain is about 20 minutes away, and in the US a severe-weather warning takes over the panel and sends a notification. |
 | ![Next up](docs/images/next-up.png) | **Next up.** 15 minutes before a timed event the panel counts down to it, then shows "NOW · STARTED" for a few minutes. |
 | ![Countdown](docs/images/countdown.png) | **Countdowns.** Pin the launch, trip or deadline you're waiting for. In its final hour it takes over, whatever else is on. |
+| ![Timers](docs/images/timers.png) | **Timers & focus.** Scroll to set a timer or type one ("10 min tea", "7:30 pm call home"), run 25 or 50 minute focus sessions with their breaks, and set repeating alarms. When one ends it takes over, chimes and sends a notification with Stop and Snooze. |
 
 **Use it, don't just look at it.** Tick off tasks (with Undo), open an event for directions or its meeting link, add a task in plain words, jump around a song, scroll over the cover for the player's volume. Right-click for everything else.
 
-**Smart, but yours.** Glance picks the view for you (a severe-weather warning, a countdown's final hour, then Next up, then music, then a pinned countdown, otherwise Home: the time with your weather, what's next, tasks, music and countdown beside it). Scroll over it, click the dots or use the ‹ › arrows to switch; your choice holds for a few minutes.
+**Smart, but yours.** Glance picks the view for you (a severe-weather warning, a ringing timer, a countdown's final hour, a timer's last minute, then Next up, then music, then a running timer or pinned countdown, otherwise Home: the time with your weather, what's next, tasks, music and countdown beside it). Scroll over it, click the dots or use the ‹ › arrows to switch; your choice holds for a few minutes.
 
 **Made to stay out of the way.** It pauses every animation while a game or video is full screen, uses about a fifth of a percent of one CPU core, refreshes itself after sleep, and restarts itself if it ever stops unexpectedly.
 
@@ -49,13 +50,13 @@ Everything is in the Settings window: Start menu › **C.A.R.S. Glance Settings*
 - **Reminders**: Windows notifications before events and for timed tasks, sent while windows cover Glance, never over a full-screen game. A short morning briefing shows your day the first time you sit down.
 - **Music**: any player, or only the ones you list.
 - **Countdowns**: add, edit, pin and remove them.
+- **Timers & alarms**: focus and break lengths, the chime and its volume, ringing during games, and repeating alarms.
 - **Appearance & accessibility**: accent colour, glass, size, position, displays, reduce motion, high contrast.
 
 ## Roadmap
 
 | Version | What's coming |
 |---|---|
-| 1.3 | Timers, alarms and a focus timer |
 | 1.4 | A markets watchlist and a view-only Coinbase portfolio |
 | 1.5 | A peek hotkey and settings that follow you between PCs |
 | 1.6 | Code signing, winget, and Glance in the Windows Widgets board |

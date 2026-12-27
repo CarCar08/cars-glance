@@ -2,6 +2,28 @@
 
 Each section becomes the release notes on GitHub. Newest first.
 
+## 1.3.0 — Timers & focus (2026-12-26)
+
+**A Timers view**
+- Click the big time on Home or the clock (or right-click › **New timer or alarm**).
+- **Set it by scrolling** over the hours, minutes or seconds, then **Start**. Or press **+** and type: `10 min tea`, `1h 30m laundry`, `7:30 pm call home`, `focus 45`.
+- A running timer shows the time left and a bar, with Pause, +5 min and Cancel. Several can run at once.
+
+**Focus sessions**
+- **Focus 25** and **Focus 50**, each followed by the break it earns, with a count of today's sessions.
+
+**Alarms**
+- One-off alarms you type on the widget, and repeating ones (any days of the week) in Settings › Timers & alarms.
+
+**When one ends**
+- It **takes over the panel** with **Done**, +5 min, **Stop** or **Snooze**, and plays a soft chime that stops as soon as you answer.
+- A **notification with the same buttons** when windows cover Glance.
+- Because you set it, it also rings during a full-screen game or video. Turn that off in Settings if you'd rather it waited.
+
+**Good to know**
+- Timers and alarms stay on your PC and survive restarts and updates. Alarms ring while the PC is on and awake; one missed by more than 10 minutes is skipped.
+- Setup adds a `cars-glance:` link for your user account, so the notification's buttons can reach Glance. Uninstalling removes it.
+
 ## 1.2.0 — Weather+ (2026-12-26)
 
 **A Forecast view**

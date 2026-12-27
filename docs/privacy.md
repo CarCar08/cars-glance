@@ -21,7 +21,9 @@ Every request identifies itself only as `CarsGlance/1.0 (+https://github.com/Car
 
 ## Your files
 
-- Settings: `%LOCALAPPDATA%\CARS Glance\settings.json`
+- Settings: `%LOCALAPPDATA%\CARS Glance\settings.json` (including repeating alarms)
+- Timers and focus sessions: `timers.json` in the same folder. They never leave your PC. The chime is made by Glance itself.
+- Setup registers a `cars-glance:` link under `HKCU\Software\Classes` so a timer's notification buttons reach Glance. It only accepts Done, Snooze, +5 min and "next session" for a timer that exists, and uninstalling removes it.
 - Logs: `%LOCALAPPDATA%\CARS Glance\logs\` (two files at most, 512 KB each). Logs contain errors and events like "update ready", never tokens.
 - Links you click on the panel (directions, meeting links, a task in Todoist, the forecast) open in your own browser; Glance itself sends nothing to those sites.
 - Settings › About › Copy diagnostics puts a short report on your clipboard (nothing is sent anywhere): versions, displays, which features are on and the recent log with links removed.

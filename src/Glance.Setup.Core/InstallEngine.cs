@@ -17,6 +17,9 @@ namespace Glance.Setup
         /// <summary>Closes Glance (politely first), but only copies running from the install folder.</summary>
         void StopApp(Action<string> log);
 
+        /// <summary>The cars-glance: links that a notification's buttons open (HKCU\Software\Classes).</summary>
+        void SetLinks(bool on, string exe);
+
         void WriteArp(IDictionary<string, object> values);
         void RemoveArp();
 
@@ -93,6 +96,7 @@ namespace Glance.Setup
                         _ops.CreateShortcut(_layout.SettingsShortcut, exe, "--settings", _layout.InstallDir, "Change what " + Product.Name + " shows", null);
                         _ops.RemoveShortcut(_layout.TodoistShortcut); // 0.9: connecting Todoist now lives in Settings
                         _ops.WriteArp(ArpEntry.Values(_layout, _manifest, _manifest.TotalSize));
+                        _ops.SetLinks(true, exe);
                         progress(90, startAtSignIn ? "Starting with Windows" : "Not starting with Windows");
                         _ops.SetRunAtSignIn(startAtSignIn, exe);
                         _ops.SetWatchdog(startAtSignIn, exe, log);
@@ -127,6 +131,7 @@ namespace Glance.Setup
                 _ops.SetWatchdog(false, _layout.MainExe(_manifest), log);
                 _ops.SetRunAtSignIn(false, _layout.MainExe(_manifest));
                 _ops.RemoveArp();
+                _ops.SetLinks(false, _layout.MainExe(_manifest));
                 _ops.RemoveShortcut(_layout.StartMenuShortcut);
                 _ops.RemoveShortcut(_layout.SettingsShortcut);
                 _ops.RemoveShortcut(_layout.TodoistShortcut);
@@ -175,6 +180,13 @@ namespace Glance.Setup
         public string SelfPath { get; }
 
         public void StopApp(Action<string> log) => Events.Add("stop-app");
+
+        public void SetLinks(bool on, string exe)
+        {
+            var marker = Path.Combine(_layout.Sandbox!, "links.txt");
+            if (on) { Directory.CreateDirectory(_layout.Sandbox!); File.WriteAllText(marker, exe); }
+            else if (File.Exists(marker)) File.Delete(marker);
+        }
 
         public void WriteArp(IDictionary<string, object> values)
         {

@@ -13,12 +13,26 @@ static class Notify
 {
     static bool logged;
 
-    public static bool Show(string title, string body, string openUrl = null, DateTime? expires = null, params (string Label, string Url)[] buttons)
+    public static bool Show(string title, string body, string openUrl = null, DateTime? expires = null, params (string Label, string Url)[] buttons) =>
+        Send(title, body, openUrl, expires, null, buttons);
+
+    // A timer or alarm (1.3): it stays up like a reminder, silent (Glance plays its own chime), and goes away once answered.
+    public static bool Timer(string id, string title, string body, (string Label, string Url)[] buttons) =>
+        Send(title, body, null, DateTime.Now.AddHours(12), id, buttons);
+
+    public static void Remove(string id)
+    {
+        try { ToastNotificationManager.History.Remove(id, "timers", Product.Aumid); }
+        catch (Exception) { /* none to remove */ }
+    }
+
+    static bool Send(string title, string body, string openUrl, DateTime? expires, string timer, (string Label, string Url)[] buttons)
     {
         try
         {
             var b = new StringBuilder("<toast");
             if (!string.IsNullOrEmpty(openUrl)) b.Append(" activationType=\"protocol\" launch=\"").Append(E(openUrl)).Append('"');
+            if (timer != null) b.Append(" scenario=\"reminder\"");
             b.Append("><visual><binding template=\"ToastGeneric\"><text hint-maxLines=\"2\">").Append(E(title)).Append("</text>");
             if (!string.IsNullOrWhiteSpace(body)) b.Append("<text>").Append(E(body)).Append("</text>");
             b.Append("</binding></visual>");
@@ -30,10 +44,12 @@ static class Notify
                     b.Append("<action content=\"").Append(E(label)).Append("\" activationType=\"protocol\" arguments=\"").Append(E(url)).Append("\"/>");
                 b.Append("</actions>");
             }
+            if (timer != null) b.Append("<audio silent=\"true\"/>");
             b.Append("</toast>");
             var xml = new XmlDocument();
             xml.LoadXml(b.ToString());
             var toast = new ToastNotification(xml);
+            if (timer != null) { toast.Tag = timer; toast.Group = "timers"; }
             if (expires is DateTime when && when > DateTime.Now) toast.ExpirationTime = new DateTimeOffset(when);
             ToastNotificationManager.CreateToastNotifier(Product.Aumid).Show(toast);
             return true;

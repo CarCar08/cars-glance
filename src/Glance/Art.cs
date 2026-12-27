@@ -441,6 +441,7 @@ sealed partial class PanelArt : IDisposable
             ViewKind.Home => HomeRow(vm.Suffix != null),
             ViewKind.Clock => ClockRow(vm.Suffix != null),
             ViewKind.NextUp => nextUpRow ??= new DigitRow(S, W, 2, Art.Advance("00", Style.Bold, 112 * S, fmt) + 6 * S, 64 * S, 112 * S, 134 * S, 0, false, fmt),
+            ViewKind.Timers => TimerRow(vm.Values.Length),
             _ => countdownRow,
         };
     }
@@ -529,13 +530,7 @@ sealed partial class PanelArt : IDisposable
         if (vm.CanAdd)
         {
             Rectangle a = AddButtonRect;
-            float r = a.Height / 2f, acx = a.X + a.Width / 2f, acy = a.Y + a.Height / 2f;
-            using (var ring = new Pen(Color.FromArgb(150, 255, 255, 255), Math.Max(1.4f, 1.8f * s))) g.DrawEllipse(ring, acx - r + s, acy - r + s, 2 * r - 2 * s, 2 * r - 2 * s);
-            using (var plus = new Pen(Style.Ink, 2.4f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-            {
-                g.DrawLine(plus, acx - 7 * s, acy, acx + 7 * s, acy);
-                g.DrawLine(plus, acx, acy - 7 * s, acx, acy + 7 * s);
-            }
+            DrawPlus(g, a);
             noteRight = a.X - 16 * s;
         }
         if (!string.IsNullOrEmpty(vm.Note))
@@ -694,6 +689,10 @@ sealed partial class PanelArt : IDisposable
         {
             DrawAlert(g, vm);
         }
+        else if (vm.Kind == ViewKind.Timers)
+        {
+            DrawTimers(g, vm);
+        }
         else if (vm.Kind == ViewKind.Clock)
         {
             DigitRow row = RowFor(vm);
@@ -755,6 +754,8 @@ sealed partial class PanelArt : IDisposable
         if (row != null)
             for (int i = 0; i < row.ColRects.Length; i++)
                 if (row.ColRects[i].IntersectsWith(clip)) row.DrawColumn(g, clip, i, f.Cur[i], f.Prev[i], f.ColT[i], a);
+        if (f.View is { Kind: ViewKind.Timers, Values: not null, CanSet: false } && (f.NewOffset != PointF.Empty || TimerBarRect.IntersectsWith(clip)))
+            DrawTimerBar(g, f.View, a);
         if (f.View?.Kind == ViewKind.NowPlaying && (f.NewOffset != PointF.Empty || ProgressRect.IntersectsWith(clip) || ControlsRect.IntersectsWith(clip)))
             DrawMediaLive(g, f, a);
         g.Restore(st);
@@ -1010,6 +1011,7 @@ sealed partial class PanelArt : IDisposable
             case ViewKind.Clock:
                 list.Add(new Hit(HitKind.Date, TextBounds(g, vm.Title, Style.Bold, 26 * s, 8.5f * s, W / 2f, 52 * s)));
                 if (vm.Footer != null) list.Add(new Hit(HitKind.Weather, TextBounds(g, vm.Footer, Style.Text, 22 * s, 3.5f * s, W / 2f, 250 * s)));
+                AddTimeHit(vm, list);
                 break;
             case ViewKind.Agenda:
                 if (vm.CanAdd) list.Add(new Hit(HitKind.AddTask, AddButtonRect));
@@ -1043,15 +1045,27 @@ sealed partial class PanelArt : IDisposable
             case ViewKind.Alert:
                 WeatherHits(g, vm, list);
                 break;
+            case ViewKind.Timers:
+                TimerHits(g, vm, list);
+                break;
             case ViewKind.Home:
                 for (int k = 0; vm.Lines != null && k < vm.Lines.Count; k++)
                 {
                     float cy = HomeLineY(k, vm.Lines.Count);
                     list.Add(new Hit(HitKind.HomeLine, Rectangle.FromLTRB((int)((HomeLabelX - 14) * s), (int)(cy - 22 * s), (int)Math.Ceiling(W - 48 * s), (int)Math.Ceiling(cy + 22 * s)), k));
                 }
+                AddTimeHit(vm, list);
                 break;
         }
         return list;
+    }
+
+    // The big time on Home and the clock opens the Timers view.
+    void AddTimeHit(ViewModel vm, List<Hit> list)
+    {
+        if (!vm.TimerLink || RowFor(vm) is not DigitRow row) return;
+        Rectangle all = row.ColRects.Aggregate(Rectangle.Union);
+        list.Add(new Hit(HitKind.Time, all));
     }
 
     // Where along the progress bar (0..1) a click at x lands.
@@ -1084,6 +1098,8 @@ sealed partial class PanelArt : IDisposable
             using var preview = new SolidBrush(Color.FromArgb(110, f.View.Rows[h.Index].MarkerColor));
             g.FillEllipse(preview, mx - r, cy - r, 2 * r, 2 * r);
         }
+        if (h.Kind == HitKind.TimerDigits && f.HoverT > 0.01f && f.View is { CanSet: true })
+            DrawDigitArrows(g, h.Rect, Motion.Smooth(f.HoverT));
         if (f.HoverT > 0.01f)
         {
             float cy = H / 2f, half = 13 * s, depth = 7 * s;
@@ -1128,6 +1144,7 @@ sealed partial class PanelArt : IDisposable
         clockRow?.Dispose();
         nextUpRow?.Dispose();
         homeRow?.Dispose();
+        timerRow?.Dispose();
         fmt.Dispose();
     }
 }

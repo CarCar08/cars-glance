@@ -12,7 +12,7 @@ enum HitKind
     None,
     Dot, EdgePrev, EdgeNext, Update, Hint,
     Media, Seek, Cover,                          // Now Playing
-    Weather, Date,                               // Clock / Home
+    Weather, Date, Time,                         // Clock / Home
     TaskDone, Undo, TaskOpen, EventOpen, AddTask, More,  // Agenda
     CardDirections, CardJoin, CardClose,         // Agenda: an event's detail card
     NextDirections, NextJoin,                    // Next up
@@ -20,6 +20,7 @@ enum HitKind
     HomeLine,                                    // Home: a line opens its view (Index = which line)
     Forecast, AlertOpen,                         // Forecast (1.2): the forecast in the browser; the alert in the title row
     AlertGotIt, AlertDetails,                    // Alert (1.2)
+    TimerButton, TimerDigits, TimerAdd, TimerNext, // Timers (1.3): a pill (Index), a number to set (Index), "+", the other timers
 }
 
 readonly record struct Hit(HitKind Kind, Rectangle Rect, int Index = -1)
@@ -29,7 +30,7 @@ readonly record struct Hit(HitKind Kind, Rectangle Rect, int Index = -1)
     // Lines of text that get the soft hover plate. Buttons draw their own hover; big areas (a countdown's digits,
     // the album cover) only change the cursor: a plate that size looked like a grey slab on a dark wallpaper (1.0.1).
     public bool Plate => Kind is HitKind.Weather or HitKind.Date or HitKind.TaskOpen or HitKind.EventOpen or HitKind.More
-        or HitKind.NextDirections or HitKind.HomeLine or HitKind.AlertOpen;
+        or HitKind.NextDirections or HitKind.HomeLine or HitKind.AlertOpen or HitKind.TimerNext;
 }
 
 static class Open
@@ -101,10 +102,12 @@ sealed class QuickAddForm : Form
     readonly Label status;
     readonly Func<string, Task<string>> add;
 
-    public QuickAddForm(Func<string, Task<string>> add)
+    public QuickAddForm(Func<string, Task<string>> add, string title = "Add a Todoist task",
+                        string example = "Call the dentist tomorrow at 3pm #Errands p1",
+                        string help = "Enter adds it to Todoist (dates, #projects, @labels and p1–p4 work). Esc closes.")
     {
         this.add = add;
-        Text = "Add a Todoist task";
+        Text = title;
         FormBorderStyle = FormBorderStyle.FixedToolWindow;
         StartPosition = FormStartPosition.CenterScreen;
         ShowInTaskbar = false;
@@ -119,12 +122,12 @@ sealed class QuickAddForm : Form
         {
             Location = new Point(18, 18), Width = 524, BorderStyle = BorderStyle.FixedSingle,
             BackColor = Color.FromArgb(28, 33, 40), ForeColor = GlanceMenuRenderer.Text,
-            PlaceholderText = "Call the dentist tomorrow at 3pm #Errands p1",
+            PlaceholderText = example,
         };
         status = new Label
         {
             Location = new Point(18, 62), AutoSize = true, MaximumSize = new Size(524, 0), ForeColor = GlanceMenuRenderer.Dim,
-            Text = "Enter adds it to Todoist (dates, #projects, @labels and p1–p4 work). Esc closes.",
+            Text = help,
             Font = new Font("Segoe UI", 10f),
         };
         Controls.Add(box);
